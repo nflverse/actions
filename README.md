@@ -14,6 +14,7 @@ per job), jobs run in a prebuilt image and only refresh what is outdated.
 | [`install-rclone`](install-rclone) | Pinned, checksum-verified rclone (Ubuntu's apt version fails on R2) |
 | [`app-token`](app-token) | Short-lived token of the "nflverse actions" GitHub App, limited to the repos and permissions a step needs. Replaces the org PATs |
 | [`enable-workflows`](.github/workflows/enable-workflows.yaml) | Daily job that re-enables scheduled workflows GitHub disabled for inactivity, replacing heartbeat commits |
+| [`status-page`](.github/workflows/status-page.yaml) | Hourly [status page](https://nflverse.github.io/actions/): every workflow that uses these actions, its recent runs, and which actions are used where |
 
 Rollout status, open tasks and the repo migration plan: [ROLLOUT.md](ROLLOUT.md).
 
@@ -151,6 +152,27 @@ binary, and if r-universe hasn't built HEAD yet (or doesn't have the package,
 like private ones) it installs from GitHub with pak. The step never fails the
 job: problems become warning annotations, and the job summary shows each
 package's version and commit.
+
+## Status page
+
+<https://nflverse.github.io/actions/> lists every workflow in a public
+nflverse repo that uses `nflverse/actions/...`, rebuilt hourly by
+[`status-page.yaml`](.github/workflows/status-page.yaml):
+
+- **Recent runs**: the last 20 runs per workflow (pull requests excluded),
+  last run and last success, success rate, median duration and the time of
+  the `setup` steps. Workflows that fail, are disabled, or haven't run for
+  much longer than usual ("quiet", at least 3 days) come first.
+- **Usage by action**: which repos and workflows use each action, at which
+  ref. Refs other than `vN` are highlighted, and actions nobody uses show up
+  as unused.
+- [`data.json`](https://nflverse.github.io/actions/data.json) has all of it.
+
+Nothing to register: a workflow shows up once it references an action here.
+Private repos are skipped because the page is public. Build it locally with
+`GH_TOKEN=$(gh auth token) python3 .github/scripts/status_page.py` and open
+`_site/index.html`. Pull requests that change the page build it without
+deploying (artifact `github-pages` of the run).
 
 ## Rules
 
