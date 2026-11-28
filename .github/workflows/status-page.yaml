@@ -1,0 +1,64 @@
+# Status page on GitHub Pages: every workflow across the org that uses
+# nflverse/actions (which actions, at which ref) and how its recent runs
+# went. Built by .github/scripts/status_page.py, see the README.
+#
+# Uses a read-only token of the "nflverse actions" app for all repositories
+# (Contents and Actions read, see app-token/). Only public repos end up on
+# the page. Pull requests build the page without deploying it: download the
+# "github-pages" artifact of the run to look at it.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/scripts/status_page.py
+      - .github/workflows/status-page.yaml
+
+name: Status page
+
+permissions:
+  contents: read
+
+concurrency:
+  group: status-page-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: token
+        uses: ./app-token
+        with:
+          client-id: ${{ vars.NFLVERSE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NFLVERSE_APP_PRIVATE_KEY }}
+          repositories: all
+          contents: read
+          actions: read
+
+      - name: Build page
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          OUT_DIR: _site
+        run: python3 .github/scripts/status_page.py
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
