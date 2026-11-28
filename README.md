@@ -168,11 +168,26 @@ nflverse repo that uses `nflverse/actions/...`, rebuilt hourly by
   as unused.
 - [`data.json`](https://nflverse.github.io/actions/data.json) has all of it.
 
+Rows are grouped by repo (order: `REPOS_FIRST`, the rest alphabetically,
+then `REPOS_LAST` in the script); switch to "Needs attention first" or filter with
+the search box (<kbd>/</kbd> focuses it, all words must match). Both end up in
+the URL, e.g. `?q=ftn&sort=attention`, so a filtered view can be shared.
+
 Nothing to register: a workflow shows up once it references an action here.
-Private repos are skipped because the page is public. Build it locally with
-`GH_TOKEN=$(gh auth token) python3 .github/scripts/status_page.py` and open
-`_site/index.html`. Pull requests that change the page build it without
-deploying (artifact `github-pages` of the run).
+Private repos are skipped because the page is public.
+
+**Previewing changes to the page:** render it from the live data, no token
+and no API calls, then open it:
+
+```sh
+python3 .github/scripts/status_page.py --from https://nflverse.github.io/actions/data.json
+open _site/index.html
+```
+
+After the first run, `--from _site/data.json` re-renders from the local copy
+(offline, instant). For fresh data, run it without `--from` and with
+`GH_TOKEN=$(gh auth token)` (about 90s). Pull requests that change the page
+also build it without deploying (artifact `github-pages` of the run).
 
 ## Rules
 
