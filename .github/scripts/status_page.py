@@ -11,15 +11,21 @@ shows).
 Private repos are skipped on purpose: the page is public.
 
 Env: GH_TOKEN (contents and actions read on the org's repos), OUT_DIR
-(default _site), RUNS (runs per workflow, default 20). Run it locally with
-  GH_TOKEN=$(gh auth token) python3 .github/scripts/status_page.py
-and open _site/index.html.
+(default _site), RUNS (runs per workflow, default 20).
+
+Local preview, see the README ("Status page"):
+  python3 .github/scripts/status_page.py --from https://nflverse.github.io/actions/data.json
+renders the page from existing data, without a token or API calls, so
+changes to the page show up in a second. Without --from it fetches
+everything (GH_TOKEN=$(gh auth token)).
 """
 
+import argparse
 import html
 import json
 import os
 import re
+import shutil
 import statistics
 import sys
 import time
@@ -30,11 +36,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ORG = "nflverse"
-TOKEN = os.environ["GH_TOKEN"]
+TOKEN = os.environ.get("GH_TOKEN")
 OUT_DIR = Path(os.environ.get("OUT_DIR", "_site"))
 RUNS = int(os.environ.get("RUNS", "20"))
 SELF = os.environ.get("GITHUB_REPOSITORY", f"{ORG}/actions")
 ROOT = Path(__file__).resolve().parents[2]
+# Logo and favicons (from nflverse/nflverse), copied next to index.html
+ASSETS = ROOT / ".github" / "status-page"
 
 USES = re.compile(
     r"^\s*(?:-\s+)?uses:\s*['\"]?nflverse/actions/([^@\s'\"]+)@([^\s'\"#]+)"
@@ -52,6 +60,8 @@ def warn(msg):
 
 
 def request(path, raw=False):
+    if not TOKEN:
+        sys.exit("GH_TOKEN is not set. Use --from to render from existing data.")
     url = path if path.startswith("https://") else f"https://api.github.com/{path}"
     accept = "application/vnd.github.raw" if raw else "application/vnd.github+json"
     req = urllib.request.Request(
@@ -277,6 +287,29 @@ def usage(workflows):
 
 ORDER = {"failing": 0, "disabled": 1, "quiet": 2, "no runs": 3}
 
+# Order of the repo groups: these first, in this order, then the rest
+# alphabetically, then REPOS_LAST.
+REPOS_FIRST = [
+    "nflverse-pbp",
+    "nflverse-pbp-internal",
+    "nflverse-pfr",
+    "nflverse-ftn",
+    "nflverse-rosters",
+    "nflverse-players",
+    "ngs-data",
+    "rotc",
+]
+REPOS_LAST = ["espnscrapeR-data"]
+
+
+def repo_key(repo):
+    name = repo.split("/")[1]
+    if name in REPOS_FIRST:
+        return (0, REPOS_FIRST.index(name), "")
+    if name in REPOS_LAST:
+        return (2, REPOS_LAST.index(name), "")
+    return (1, 0, name.lower())
+
 
 def e(s):
     return html.escape(str(s), quote=True)
@@ -311,6 +344,33 @@ def run_cell(r):
     )
 
 
+def rank(w):
+    return min((ORDER[f] for f in w["flags"]), default=9)
+
+
+def search_text(w):
+    parts = [w["repo"], w["name"], w["file"], *w["flags"]]
+    parts += sorted({u["action"] for u in w["uses"]})
+    return " ".join(parts).lower()
+
+
+def group_row(repo, wfs):
+    counts = {}
+    for w in wfs:
+        for f in w["flags"]:
+            counts[f] = counts.get(f, 0) + 1
+    flags = "".join(
+        f'<span class="flag {e(f.replace(" ", "-"))}">{n} {e(f)}</span>'
+        for f, n in sorted(counts.items(), key=lambda x: ORDER[x[0]])
+    )
+    n = len(wfs)
+    return (
+        f'<tr class="group" data-repo="{e(repo)}"><td colspan="8">'
+        f'<a href="https://github.com/{e(repo)}">{e(repo.split("/")[1])}</a>'
+        f' <span class="muted">{n} workflow{"s" * (n != 1)}</span> {flags}</td></tr>'
+    )
+
+
 def workflow_row(w):
     runs = "".join(run_cell(r) for r in reversed(w["runs"][:RUNS]))
     pad = '<span class="run empty"></span>' * (RUNS - len(w["runs"][:RUNS]))
@@ -318,7 +378,7 @@ def workflow_row(w):
     rate = f"{round(w['success_rate'] * 100)}%" if w["success_rate"] is not None else "–"
     last = w["runs"][0]["created_at"] if w["runs"] else None
     actions = ", ".join(sorted({u["action"] for u in w["uses"]}))
-    return f"""<tr>
+    return f"""<tr class="wfrow" data-repo="{e(w['repo'])}" data-rank="{rank(w)}" data-search="{e(search_text(w))}">
 <td class="wf"><a href="{e(w['url'])}">{e(w['name'])}</a>
 <div class="sub"><a href="https://github.com/{e(w['repo'])}">{e(w['repo'].split('/')[1])}</a> · {e(w['file'])}</div>
 <div class="sub muted">{e(actions)}</div></td>
@@ -347,8 +407,9 @@ def usage_rows(by_action):
         )
         if not users:
             files = '<li class="muted">not used by any workflow</li>'
+        search = " ".join([action, *repos, *(u["path"] for u in users), *refs]).lower()
         rows.append(
-            f"""<tr><td class="wf"><code>{e(action)}</code></td>
+            f"""<tr class="userow" data-search="{e(search)}"><td class="wf"><code>{e(action)}</code></td>
 <td class="num">{len(repos)}</td><td class="num">{len(users)}</td>
 <td>{", ".join(f"<code>{e(r)}</code>" for r in refs) or "–"}</td>
 <td><details><summary>{len(users)} workflow{'s' * (len(users) != 1)}</summary><ul>{files}</ul></details></td></tr>"""
@@ -356,15 +417,29 @@ def usage_rows(by_action):
     return "\n".join(rows)
 
 
+# Theme: follows the system unless the switch sets data-theme on <html>
+DARK = """--bg:#0d1117;--fg:#e6edf3;--muted:#8d96a0;
+--line:#30363d;--head:#161b22;--ok:#3fb950;--fail:#f85149;--cancel:#6e7681;
+--run:#d29922;--empty:#21262d;--quiet-bg:#3b2e00;--quiet-fg:#e3b341;
+--fail-bg:#4c1a1a;--link:#4493f8;color-scheme:dark"""
+
 CSS = """
 :root{--bg:#fff;--fg:#1b1f24;--muted:#656d76;--line:#d8dee4;--head:#f6f8fa;
 --ok:#1a7f37;--fail:#cf222e;--cancel:#8c959f;--run:#bf8700;--empty:#eaeef2;
---quiet-bg:#fff8c5;--quiet-fg:#7d4e00;--fail-bg:#ffebe9;--link:#0969da}
-@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8d96a0;
---line:#30363d;--head:#161b22;--ok:#3fb950;--fail:#f85149;--cancel:#6e7681;
---run:#d29922;--empty:#21262d;--quiet-bg:#3b2e00;--quiet-fg:#e3b341;
---fail-bg:#4c1a1a;--link:#4493f8}}
-*{box-sizing:border-box}
+--quiet-bg:#fff8c5;--quiet-fg:#7d4e00;--fail-bg:#ffebe9;--link:#0969da;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){%s}}
+:root[data-theme=dark]{%s}
+.top{display:flex;justify-content:space-between;align-items:center;gap:16px}
+.brand{display:flex;align-items:center;gap:16px;flex:none}
+@media (max-width:640px){.brand{flex-direction:column-reverse;align-items:flex-end;gap:8px}}
+.brand img{display:block;width:62px;height:72px}
+.theme{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.theme button{font:12px/1 inherit;font-family:inherit;color:var(--muted);background:var(--bg);
+border:0;padding:6px 10px;cursor:pointer}
+.theme button+button{border-left:1px solid var(--line)}
+.theme button[aria-pressed=true]{background:var(--head);color:var(--fg);font-weight:600}
+.theme button:focus-visible{outline:2px solid var(--link);outline-offset:-2px}
+""" % (DARK, DARK) + """*{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);
 font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
 main{max-width:1280px;margin:0 auto;padding:24px 16px 48px}
@@ -381,7 +456,7 @@ table{border-collapse:collapse;width:100%}
 th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 tr:last-child td{border-bottom:0}
 th{background:var(--head);font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap}
-td{white-space:nowrap}td.wf{white-space:normal;min-width:220px}
+td{white-space:nowrap}td.wf,th:first-child{white-space:normal;min-width:220px;width:30%}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .strip{display:flex;gap:2px}
 .run{display:block;width:10px;height:22px;border-radius:2px;background:var(--cancel)}
@@ -397,22 +472,82 @@ ul{margin:6px 0 0;padding-left:18px}summary{cursor:pointer;color:var(--link)}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin:8px 0}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
 footer{margin-top:32px;font-size:12px;color:var(--muted)}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0 4px;
+position:sticky;top:0;z-index:1;background:var(--bg);padding:8px 0}
+.toolbar input,.toolbar select{font:inherit;color:var(--fg);background:var(--bg);
+border:1px solid var(--line);border-radius:6px;padding:5px 10px}
+.toolbar input{flex:1;min-width:220px;max-width:420px}
+.toolbar input:focus,.toolbar select:focus{outline:2px solid var(--link);outline-offset:-1px}
+.toolbar .count{font-size:12px;color:var(--muted)}
+kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:4px;padding:0 4px}
+tr.group td{background:var(--head);font-weight:600;padding:6px 10px}
+tr.group .flag,tr.group .muted{font-weight:normal;margin-left:6px}
+.by-attention tr.group{display:none}
+tr.none td{text-align:center;color:var(--muted);padding:20px}
+[hidden]{display:none!important}
 """
 
-JS = """
+# Runs in <head> so the page never flashes in the wrong theme
+THEME_HEAD = r"""
+try{const t=localStorage.getItem('theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}
+"""
+
+JS = r"""
+// Theme switch: auto (system), light, dark. Remembered in localStorage.
+for(const b of document.querySelectorAll('.theme button')){
+  const cur=document.documentElement.dataset.theme||'auto';
+  b.setAttribute('aria-pressed',b.value===cur);
+  b.addEventListener('click',()=>{
+    const v=b.value;
+    if(v==='auto'){delete document.documentElement.dataset.theme}else{document.documentElement.dataset.theme=v}
+    try{v==='auto'?localStorage.removeItem('theme'):localStorage.setItem('theme',v)}catch(e){}
+    for(const o of document.querySelectorAll('.theme button'))o.setAttribute('aria-pressed',o===b);
+  });
+}
 const rtf=new Intl.RelativeTimeFormat('en',{numeric:'auto'});
 const steps=[[60,'second'],[60,'minute'],[24,'hour'],[7,'day'],[4.35,'week'],[12,'month'],[Infinity,'year']];
 function rel(d){let v=(d-Date.now())/1000;for(const[n,u]of steps){if(Math.abs(v)<n)return rtf.format(Math.round(v),u);v/=n}}
 for(const t of document.querySelectorAll('time')){const d=new Date(t.dateTime);
 t.title=d.toLocaleString();t.textContent=rel(d)}
+
+// Search and sort. State lives in the URL (?q=...&sort=attention), so a
+// filtered view can be shared as a link.
+const q=document.getElementById('q'),sort=document.getElementById('sort');
+const body=document.getElementById('wfbody'),table=body.closest('table');
+const groups=[...body.querySelectorAll('tr.group')],rows=[...body.querySelectorAll('tr.wfrow')];
+const uses=[...document.querySelectorAll('tr.userow')];
+const grouped=[...body.children],count=document.getElementById('count');
+const none=document.getElementById('none'),usenone=document.getElementById('usenone');
+const params=new URLSearchParams(location.search);
+q.value=params.get('q')||'';sort.value=params.get('sort')==='attention'?'attention':'repo';
+function apply(){
+  const terms=q.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const hit=el=>terms.every(t=>el.dataset.search.includes(t));
+  let shown=0;
+  for(const r of rows){const ok=hit(r);r.hidden=!ok;shown+=ok}
+  for(const g of groups)g.hidden=!rows.some(r=>r.dataset.repo===g.dataset.repo&&!r.hidden);
+  let ushown=0;for(const u of uses){const ok=hit(u);u.hidden=!ok;ushown+=ok}
+  none.hidden=shown>0;usenone.hidden=ushown>0;
+  const attention=sort.value==='attention';
+  table.classList.toggle('by-attention',attention);
+  const order=attention?[...rows].sort((a,b)=>a.dataset.rank-b.dataset.rank):grouped;
+  for(const el of order)body.appendChild(el);
+  body.appendChild(none);
+  count.textContent=terms.length?`${shown} of ${rows.length} workflows`:'';
+  const p=new URLSearchParams();if(q.value)p.set('q',q.value);if(attention)p.set('sort','attention');
+  history.replaceState(null,'',p.toString()?'?'+p:location.pathname);
+}
+q.addEventListener('input',apply);sort.addEventListener('change',apply);
+addEventListener('keydown',ev=>{
+  if(ev.key==='/'&&document.activeElement!==q){ev.preventDefault();q.focus()}
+  else if(ev.key==='Escape'&&document.activeElement===q){q.value='';apply()}
+});
+apply();
 """
 
 
 def page(data):
-    wfs = sorted(
-        data["workflows"],
-        key=lambda w: (min((ORDER[f] for f in w["flags"]), default=9), w["repo"], w["file"]),
-    )
+    wfs = sorted(data["workflows"], key=lambda w: (repo_key(w["repo"]), w["file"]))
     count = lambda f: sum(f in w["flags"] for w in wfs)
     tiles = [
         ("", len(wfs), "workflows"),
@@ -428,16 +563,41 @@ def page(data):
     if data["warnings"]:
         items = "".join(f"<li>{e(w)}</li>" for w in data["warnings"])
         warn_html = f'<h2>Problems building this page</h2><ul class="muted">{items}</ul>'
-    rows = "\n".join(workflow_row(w) for w in wfs)
+    rows = []
+    for repo in dict.fromkeys(w["repo"] for w in wfs):
+        mine = [w for w in wfs if w["repo"] == repo]
+        rows.append(group_row(repo, mine))
+        rows += [workflow_row(w) for w in mine]
+    rows = "\n".join(rows)
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>nflverse workflow status</title>
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<script>{THEME_HEAD}</script>
 <style>{CSS}</style></head><body><main>
+<div class="top"><div>
 <h1>nflverse workflow status</h1>
 <div class="muted">Workflows that use <a href="https://github.com/{e(SELF)}">{e(SELF)}</a>.
 Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos scanned.</div>
+</div>
+<div class="brand">
+<div class="theme" role="group" aria-label="Theme">
+<button type="button" value="auto">Auto</button><button type="button" value="light">Light</button><button type="button" value="dark">Dark</button>
+</div>
+<a href="https://www.nflverse.com/" title="nflverse"><img src="logo.png" alt="nflverse" width="62" height="72"></a>
+</div></div>
 <div class="tiles">{tiles_html}</div>
+
+<div class="toolbar">
+<input id="q" type="search" placeholder="Filter by repo, workflow, action or flag" aria-label="Filter workflows" autocomplete="off">
+<label class="sub">Order <select id="sort" aria-label="Order">
+<option value="repo">Grouped by repo</option>
+<option value="attention">Needs attention first</option></select></label>
+<span class="count" id="count" aria-live="polite"></span>
+<span class="sub">Press <kbd>/</kbd> to search</span>
+</div>
 
 <h2>Recent runs</h2>
 <div class="legend"><span><i style="background:var(--ok)"></i>success</span>
@@ -449,8 +609,9 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <div class="scroll"><table>
 <thead><tr><th>Workflow</th><th>Runs</th><th>Last run</th><th>Last success</th>
 <th class="num">Success</th><th class="num">Median time</th><th class="num">Setup</th><th></th></tr></thead>
-<tbody>
+<tbody id="wfbody">
 {rows}
+<tr class="none" id="none" hidden><td colspan="8">No workflows match</td></tr>
 </tbody></table></div>
 <div class="sub" style="margin-top:6px">Median time: successful runs. Setup: median of the
 <code>setup</code> steps in the last successful run.</div>
@@ -460,6 +621,7 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <thead><tr><th>Action</th><th class="num">Repos</th><th class="num">Workflows</th><th>Refs</th><th>Where</th></tr></thead>
 <tbody>
 {usage_rows(data['usage'])}
+<tr class="none" id="usenone" hidden><td colspan="5">No actions match</td></tr>
 </tbody></table></div>
 {warn_html}
 <footer>Built by <a href="https://github.com/{e(SELF)}/blob/main/.github/workflows/status-page.yaml">status-page.yaml</a>
@@ -468,7 +630,33 @@ every hour. Raw data: <a href="data.json">data.json</a>.</footer>
 """
 
 
+def write_site(data):
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "data.json").write_text(json.dumps(data, indent=1))
+    (OUT_DIR / "index.html").write_text(page(data))
+    for f in ASSETS.iterdir():
+        shutil.copy2(f, OUT_DIR / f.name)
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "--from",
+        dest="source",
+        metavar="DATA_JSON",
+        help="render the page from an existing data.json (path or URL) without fetching",
+    )
+    args = parser.parse_args()
+    if args.source:
+        if args.source.startswith("https://"):
+            with urllib.request.urlopen(args.source, timeout=30) as resp:
+                data = json.load(resp)
+        else:
+            data = json.loads(Path(args.source).read_text())
+        write_site(data)
+        print(f"Rendered {OUT_DIR}/index.html from {args.source} ({data['generated_at']})")
+        return
+
     repos_scanned, workflows = inventory()
     print(f"{len(workflows)} workflows in {repos_scanned} public repos use nflverse/actions")
     collect(workflows)
@@ -479,9 +667,7 @@ def main():
         "usage": usage(workflows),
         "warnings": warnings,
     }
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "data.json").write_text(json.dumps(data, indent=1))
-    (OUT_DIR / "index.html").write_text(page(data))
+    write_site(data)
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

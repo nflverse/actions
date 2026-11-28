@@ -14,6 +14,7 @@ on:
     paths:
       - .github/scripts/status_page.py
       - .github/workflows/status-page.yaml
+      - .github/status-page/**
 
 name: Status page
 
