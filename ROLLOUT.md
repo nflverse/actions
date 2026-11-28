@@ -46,8 +46,9 @@ Last updated: 2026-11-28
       `app-token` action mints scoped 1-hour tokens. `enable-workflows`,
       the tests and the Release workflow use it; `NFLVERSE_WORKFLOWS_TOKEN`
       deleted and its PAT revoked. tanho63's older "nflverse service app"
-      (personal account, unused) is still installed: decide whether to
-      uninstall it.
+      (personal account, unused) uninstalled from the org and its unused
+      `NFLVERSE_APP_ID` org secret deleted (2026-11-28). Deleting the app
+      itself is up to tanho63.
 - [x] Ruleset `release tags`: only the app can create, move or delete `v*`
       tags, i.e. only the Release workflow. Direct pushes are rejected
       (tested).
