@@ -4,7 +4,7 @@ recent runs went.
 
 Scans .github/workflows/ of every public, non-archived nflverse repo for
 `uses: nflverse/actions/...@<ref>` and, for every workflow that has one,
-reads its recent runs and the timing of its setup steps. Writes
+reads its recent runs. Writes
 OUT_DIR/index.html (the page) and OUT_DIR/data.json (everything the page
 shows).
 
@@ -50,8 +50,6 @@ ASSETS = ROOT / ".github" / "status-page"
 USES = re.compile(
     r"^\s*(?:-\s+)?uses:\s*['\"]?nflverse/actions/([^@\s'\"]+)@([^\s'\"#]+)"
 )
-STEP_START = re.compile(r"^(\s*)-\s+\S")
-STEP_NAME = re.compile(r"^\s*(?:-\s+)?name:\s*['\"]?(.+?)['\"]?\s*$")
 
 NOW = datetime.now(timezone.utc)
 warnings = []
@@ -112,25 +110,13 @@ def iso(d):
 
 
 def scan_workflow(text):
-    """`uses:` of nflverse/actions in a workflow file, and the names of its
-    setup steps (the jobs API reports steps by name)."""
-    uses, setup_names = [], set()
-    lines = text.splitlines()
-    starts = [i for i, l in enumerate(lines) if STEP_START.match(l)] + [len(lines)]
-    for a, b in zip(starts, starts[1:]):
-        chunk = lines[a:b]
-        name = None
-        for line in chunk:
-            m = STEP_NAME.match(line)
-            if m and name is None:
-                name = m.group(1)
-            m = USES.match(line)
-            if m:
-                action, ref = m.group(1).rstrip("/"), m.group(2)
-                uses.append({"action": action, "ref": ref})
-                if action == "setup":
-                    setup_names.add(name or f"Run nflverse/actions/setup@{ref}")
-    return uses, setup_names
+    """`uses:` of nflverse/actions in a workflow file."""
+    uses = []
+    for line in text.splitlines():
+        m = USES.match(line)
+        if m:
+            uses.append({"action": m.group(1).rstrip("/"), "ref": m.group(2)})
+    return uses
 
 
 def inventory():
@@ -158,7 +144,7 @@ def inventory():
             except urllib.error.HTTPError as e:
                 warn(f"Can't read {name}/{f['path']}: HTTP {e.code}")
                 continue
-            uses, setup_names = scan_workflow(text)
+            uses = scan_workflow(text)
             if uses:
                 found.append(
                     {
@@ -166,7 +152,6 @@ def inventory():
                         "path": f["path"],
                         "file": f["name"],
                         "uses": uses,
-                        "setup_steps": sorted(setup_names),
                     }
                 )
     return len(repos), found
@@ -187,6 +172,8 @@ def run_summary(r):
         "id": r["id"],
         "url": r["html_url"],
         "event": r["event"],
+        # Who started it (for a dispatch: whose token or click)
+        "actor": (r.get("triggering_actor") or r.get("actor") or {}).get("login"),
         "branch": r.get("head_branch"),
         "attempt": r.get("run_attempt", 1),
         "status": r["status"],
@@ -196,18 +183,6 @@ def run_summary(r):
         if done and started and updated
         else None,
     }
-
-
-def setup_seconds(repo, run_id, names):
-    """Durations of the setup steps of every job of a run."""
-    out = []
-    jobs = get(f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100")
-    for job in jobs["jobs"]:
-        for step in job.get("steps") or []:
-            if step["name"] in names and step.get("completed_at"):
-                d = ts(step["completed_at"]) - ts(step["started_at"])
-                out.append(int(d.total_seconds()))
-    return out
 
 
 def health(w):
@@ -233,15 +208,22 @@ def health(w):
     return flags
 
 
+PR_EVENTS = {"pull_request", "pull_request_target", "merge_group"}
+
+
 def collect(workflows):
     for w in workflows:
         repo = w["repo"]
         try:
             meta = get(f"repos/{repo}/actions/workflows/{w['file']}")
+            # exclude_pull_requests only empties each run's pull_requests
+            # field; pull request runs still come back. Fetch more and drop
+            # them here.
             runs = get(
                 f"repos/{repo}/actions/workflows/{w['file']}/runs"
-                f"?per_page={RUNS}&exclude_pull_requests=true"
+                f"?per_page=100&exclude_pull_requests=true"
             )["workflow_runs"]
+            runs = [r for r in runs if r["event"] not in PR_EVENTS][:RUNS]
         except urllib.error.HTTPError as e:
             warn(f"Can't read runs of {repo}/{w['path']}: HTTP {e.code}")
             meta, runs = {"name": w["file"], "state": "unknown"}, []
@@ -257,13 +239,6 @@ def collect(workflows):
         w["median_duration_s"] = int(statistics.median(durations)) if durations else None
         w["success_rate"] = round(len(ok) / len(done), 2) if done else None
 
-        w["setup_s"] = None
-        if ok and w["setup_steps"]:
-            try:
-                secs = setup_seconds(repo, ok[0]["id"], set(w["setup_steps"]))
-                w["setup_s"] = int(statistics.median(secs)) if secs else None
-            except urllib.error.HTTPError as e:
-                warn(f"Can't read jobs of {repo} run {ok[0]['id']}: HTTP {e.code}")
         w["flags"] = health(w)
     return workflows
 
@@ -334,10 +309,27 @@ def time_tag(s):
     return f'<time datetime="{e(s)}">{e(s.replace("T", " ").replace("Z", " UTC"))}</time>'
 
 
+EVENTS = {
+    "schedule": "GitHub schedule",
+    "workflow_dispatch": "dispatch",
+    "repository_dispatch": "repo dispatch",
+    "workflow_run": "after another workflow",
+}
+
+
+def trigger(r):
+    """How a run was started: event, plus who for anything but the schedule
+    (a schedule's actor is whoever last edited the cron, not a trigger)."""
+    label = EVENTS.get(r["event"], r["event"].replace("_", " "))
+    if r.get("actor") and r["event"] != "schedule":
+        label += f" by {r['actor']}"
+    return label
+
+
 def run_cell(r):
     state = r["conclusion"] if r["status"] == "completed" else "running"
     label = (
-        f"{state} · {r['event']} · {r['created_at'].replace('T', ' ').replace('Z', ' UTC')}"
+        f"{state} · {trigger(r)} · {r['created_at'].replace('T', ' ').replace('Z', ' UTC')}"
         + (f" · {fmt_s(r['duration_s'])}" if r["duration_s"] is not None else "")
         + (f" · attempt {r['attempt']}" if r["attempt"] > 1 else "")
     )
@@ -368,7 +360,7 @@ def group_row(repo, wfs):
     )
     n = len(wfs)
     return (
-        f'<tr class="group" data-repo="{e(repo)}"><td colspan="8">'
+        f'<tr class="group" data-repo="{e(repo)}"><td colspan="7">'
         f'<a href="https://github.com/{e(repo)}">{e(repo.split("/")[1])}</a>'
         f' <span class="muted">{n} workflow{"s" * (n != 1)}</span> {flags}</td></tr>'
     )
@@ -380,17 +372,17 @@ def workflow_row(w):
     flags = "".join(f'<span class="flag {e(f.replace(" ", "-"))}">{e(f)}</span>' for f in w["flags"])
     rate = f"{round(w['success_rate'] * 100)}%" if w["success_rate"] is not None else "–"
     last = w["runs"][0]["created_at"] if w["runs"] else None
+    via = f'<div class="sub muted">{e(trigger(w["runs"][0]))}</div>' if w["runs"] else ""
     actions = ", ".join(sorted({u["action"] for u in w["uses"]}))
     return f"""<tr class="wfrow" data-repo="{e(w['repo'])}" data-rank="{rank(w)}" data-search="{e(search_text(w))}">
 <td class="wf"><a href="{e(w['url'])}">{e(w['name'])}</a>
 <div class="sub"><a href="https://github.com/{e(w['repo'])}">{e(w['repo'].split('/')[1])}</a> · {e(w['file'])}</div>
 <div class="sub muted">{e(actions)}</div></td>
 <td class="runs"><div class="strip">{pad}{runs}</div></td>
-<td>{time_tag(last)}</td>
+<td>{time_tag(last)}{via}</td>
 <td>{time_tag(w['last_success'])}</td>
 <td class="num">{rate}</td>
 <td class="num">{fmt_s(w['median_duration_s'])}</td>
-<td class="num">{fmt_s(w['setup_s'])}</td>
 <td>{flags}</td>
 </tr>"""
 
@@ -426,22 +418,23 @@ DESCRIPTION = f"Every {ORG} data workflow and how its recent runs went."
 DARK = """--bg:#0d1117;--fg:#e6edf3;--muted:#8d96a0;
 --line:#30363d;--head:#161b22;--ok:#3fb950;--fail:#f85149;--cancel:#6e7681;
 --run:#d29922;--empty:#21262d;--quiet-bg:#3b2e00;--quiet-fg:#e3b341;
---fail-bg:#4c1a1a;--link:#4493f8;color-scheme:dark"""
+--fail-bg:#4c1a1a;--fail-fg:#ff7b72;--link:#4493f8;--control:#768390;color-scheme:dark"""
 
 CSS = """
 :root{--bg:#fff;--fg:#1b1f24;--muted:#656d76;--line:#d8dee4;--head:#f6f8fa;
 --ok:#1a7f37;--fail:#cf222e;--cancel:#8c959f;--run:#bf8700;--empty:#eaeef2;
---quiet-bg:#fff8c5;--quiet-fg:#7d4e00;--fail-bg:#ffebe9;--link:#0969da;color-scheme:light}
+--quiet-bg:#fff8c5;--quiet-fg:#7d4e00;--fail-bg:#ffebe9;--fail-fg:#cf222e;--link:#0969da;
+--control:#818b98;color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){%s}}
 :root[data-theme=dark]{%s}
 .top{display:flex;justify-content:space-between;align-items:center;gap:16px}
 .brand{display:flex;align-items:center;gap:16px;flex:none}
 @media (max-width:640px){.brand{flex-direction:column-reverse;align-items:flex-end;gap:8px}}
 .brand img{display:block;width:62px;height:72px}
-.theme{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
-.theme button{font:12px/1 inherit;font-family:inherit;color:var(--muted);background:var(--bg);
+.theme{display:inline-flex;border:1px solid var(--control);border-radius:6px;overflow:hidden}
+.theme button{font:inherit;font-size:12px;line-height:1;color:var(--muted);background:var(--bg);
 border:0;padding:6px 10px;cursor:pointer}
-.theme button+button{border-left:1px solid var(--line)}
+.theme button+button{border-left:1px solid var(--control)}
 .theme button[aria-pressed=true]{background:var(--head);color:var(--fg);font-weight:600}
 .theme button:focus-visible{outline:2px solid var(--link);outline-offset:-2px}
 """ % (DARK, DARK) + """*{box-sizing:border-box}
@@ -457,10 +450,16 @@ a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
 .tile span{font-size:12px;color:var(--muted)}
 .tile.bad b{color:var(--fail)}.tile.warn b{color:var(--quiet-fg)}
 .scroll{overflow-x:auto;border:1px solid var(--line);border-radius:6px}
+/* Wide screens: no scroll box, so the column headers can stick to the page,
+   below the toolbar (its height is in --sticky-top, set by the script) */
+@media (min-width:1024px){.scroll{overflow:visible}
+th{position:sticky;top:var(--sticky-top,0);z-index:1}
+th:first-child{border-top-left-radius:5px}th:last-child{border-top-right-radius:5px}}
 table{border-collapse:collapse;width:100%}
 th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 tr:last-child td{border-bottom:0}
-th{background:var(--head);font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap}
+th{background:var(--head);font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap;
+border-bottom:0;box-shadow:inset 0 -1px 0 var(--line)}
 td{white-space:nowrap}td.wf,th:first-child{white-space:normal;min-width:220px;width:30%}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .strip{display:flex;gap:2px}
@@ -470,7 +469,7 @@ td{white-space:nowrap}td.wf,th:first-child{white-space:normal;min-width:220px;wi
 .run:hover{outline:2px solid var(--fg);outline-offset:1px}
 .flag{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:10px;
 margin:0 4px 2px 0;background:var(--quiet-bg);color:var(--quiet-fg)}
-.flag.failing{background:var(--fail-bg);color:var(--fail)}
+.flag.failing{background:var(--fail-bg);color:var(--fail-fg)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
 ul{margin:6px 0 0;padding-left:18px}summary{cursor:pointer;color:var(--link)}
@@ -478,9 +477,9 @@ ul{margin:6px 0 0;padding-left:18px}summary{cursor:pointer;color:var(--link)}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
 footer{margin-top:32px;font-size:12px;color:var(--muted)}
 .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0 4px;
-position:sticky;top:0;z-index:1;background:var(--bg);padding:8px 0}
+position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}
 .toolbar input,.toolbar select{font:inherit;color:var(--fg);background:var(--bg);
-border:1px solid var(--line);border-radius:6px;padding:5px 10px}
+border:1px solid var(--control);border-radius:6px;padding:5px 10px}
 .toolbar input{flex:1;min-width:220px;max-width:420px}
 .toolbar input:focus,.toolbar select:focus{outline:2px solid var(--link);outline-offset:-1px}
 .toolbar .count{font-size:12px;color:var(--muted)}
@@ -489,6 +488,9 @@ tr.group td{background:var(--head);font-weight:600;padding:6px 10px}
 tr.group .flag,tr.group .muted{font-weight:normal;margin-left:6px}
 .by-attention tr.group{display:none}
 tr.none td{text-align:center;color:var(--muted);padding:20px}
+.help{max-width:780px}.help p{margin:8px 0}
+.help dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 12px;margin:12px 0}
+.help dt{margin:0}.help dd{margin:0}
 [hidden]{display:none!important}
 """
 
@@ -497,7 +499,15 @@ THEME_HEAD = r"""
 try{const t=localStorage.getItem('theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}
 """
 
-JS = r"""
+# Browser bar color (theme-color) for a theme picked with the switch
+THEME_COLOR = r"""
+function themeColor(){const t=document.documentElement.dataset.theme;
+for(const m of document.querySelectorAll('meta[name=theme-color]')){
+m.dataset.media??=m.media;m.media=t?'all':m.dataset.media;
+if(t)m.content=t==='dark'?'#0d1117':'#ffffff';else m.content=m.dataset.media.includes('dark')?'#0d1117':'#ffffff'}}
+"""
+
+JS = THEME_COLOR + r"""
 // Theme switch: auto (system), light, dark. Remembered in localStorage.
 for(const b of document.querySelectorAll('.theme button')){
   const cur=document.documentElement.dataset.theme||'auto';
@@ -507,13 +517,19 @@ for(const b of document.querySelectorAll('.theme button')){
     if(v==='auto'){delete document.documentElement.dataset.theme}else{document.documentElement.dataset.theme=v}
     try{v==='auto'?localStorage.removeItem('theme'):localStorage.setItem('theme',v)}catch(e){}
     for(const o of document.querySelectorAll('.theme button'))o.setAttribute('aria-pressed',o===b);
+    themeColor();
   });
 }
+themeColor();
 const rtf=new Intl.RelativeTimeFormat('en',{numeric:'auto'});
 const steps=[[60,'second'],[60,'minute'],[24,'hour'],[7,'day'],[4.35,'week'],[12,'month'],[Infinity,'year']];
 function rel(d){let v=(d-Date.now())/1000;for(const[n,u]of steps){if(Math.abs(v)<n)return rtf.format(Math.round(v),u);v/=n}}
 for(const t of document.querySelectorAll('time')){const d=new Date(t.dateTime);
 t.title=d.toLocaleString();t.textContent=rel(d)}
+
+// Column headers stick right below the toolbar, whatever its height
+const toolbar=document.querySelector('.toolbar');
+new ResizeObserver(()=>document.documentElement.style.setProperty('--sticky-top',toolbar.offsetHeight+'px')).observe(toolbar);
 
 // Search and sort. State lives in the URL (?q=...&sort=attention), so a
 // filtered view can be shared as a link.
@@ -577,6 +593,9 @@ def page(data):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
 <title>nflverse workflow status</title>
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -621,16 +640,15 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <span><i style="background:var(--cancel)"></i>cancelled / skipped</span>
 <span><i style="background:var(--run)"></i>running</span>
 <span>Last {RUNS} runs, newest on the right, pull requests excluded.
-<b>quiet</b>: no run for much longer than usual (off-season workflows too).</span></div>
+<a href="#how-to-read">How to read this</a></span></div>
 <div class="scroll"><table>
 <thead><tr><th>Workflow</th><th>Runs</th><th>Last run</th><th>Last success</th>
-<th class="num">Success</th><th class="num">Median time</th><th class="num">Setup</th><th></th></tr></thead>
+<th class="num">Success</th><th class="num">Median time</th><th></th></tr></thead>
 <tbody id="wfbody">
 {rows}
-<tr class="none" id="none" hidden><td colspan="8">No workflows match</td></tr>
+<tr class="none" id="none" hidden><td colspan="7">No workflows match</td></tr>
 </tbody></table></div>
-<div class="sub" style="margin-top:6px">Median time: successful runs. Setup: median of the
-<code>setup</code> steps in the last successful run.</div>
+
 
 <h2>Usage by action</h2>
 <div class="scroll"><table>
@@ -639,6 +657,30 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 {usage_rows(data['usage'])}
 <tr class="none" id="usenone" hidden><td colspan="5">No actions match</td></tr>
 </tbody></table></div>
+<h2 id="how-to-read">How to read this</h2>
+<div class="help">
+<p>Every workflow in a public {ORG} repo that uses an action from
+<a href="https://github.com/{e(SELF)}">{e(SELF)}</a> shows up here, without registering it.
+The page is rebuilt every hour from the GitHub API.</p>
+<dl>
+<dt><span class="flag failing">failing</span></dt>
+<dd>The latest finished run failed or timed out. A cancelled run doesn't count.</dd>
+<dt><span class="flag disabled">disabled</span></dt>
+<dd>The workflow is switched off in GitHub (by hand, or after 60 days without repo activity), so nothing runs.</dd>
+<dt><span class="flag quiet">quiet</span></dt>
+<dd>No run for at least 3 days and at least 3 times its usual gap between runs.
+Workflows that pause in the off-season show up here too, so it's a hint, not an error.</dd>
+<dt><span class="flag no-runs">no runs</span></dt>
+<dd>The workflow has never run, apart from pull requests.</dd>
+</dl>
+<p><b>Runs</b>: the last {RUNS} runs, newest on the right, pull requests excluded;
+hover or focus one for its result, trigger, time and duration, click it to open the run.
+<b>Last run</b>: when it started and how: <i>dispatch by …</i> (started with the API or the
+Run button, such as a cron job outside GitHub), <i>GitHub schedule</i> (the workflow's own
+<code>cron</code>), push, and so on.
+<b>Success</b>: share of finished runs among the last {RUNS} that succeeded.
+<b>Median time</b>: of the successful ones.</p>
+</div>
 {warn_html}
 <footer>Built by <a href="https://github.com/{e(SELF)}/blob/main/.github/workflows/status-page.yaml">status-page.yaml</a>
 every hour. Raw data: <a href="data.json">data.json</a>.</footer>
