@@ -177,6 +177,11 @@ the URL, e.g. `?q=ftn&sort=attention`, so a filtered view can be shared.
 Nothing to register: a workflow shows up once it references an action here.
 Private repos are skipped because the page is public.
 
+Link previews (Slack, Discord, social media) use the Open Graph tags in the
+page head and the static 1200×630 card in
+[`.github/status-page/social-card.png`](.github/status-page/social-card.png).
+The run strips on it are decoration, not live data.
+
 **Previewing changes to the page:** render it from the live data, no token
 and no API calls, then open it:
 
