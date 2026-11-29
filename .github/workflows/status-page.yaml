@@ -6,9 +6,13 @@
 # (Contents and Actions read, see app-token/). Only public repos end up on
 # the page. Pull requests build the page without deploying it: download the
 # "github-pages" artifact of the run to look at it.
+#
+# guga31bb's crontab dispatches it hourly at :17 (GitHub's scheduler dropped
+# most hourly runs). The schedule below is only a fallback, offset so it
+# rarely overlaps with a dispatched run.
 on:
   schedule:
-    - cron: "17 * * * *"
+    - cron: "47 */3 * * *"
   workflow_dispatch:
   pull_request:
     paths:
