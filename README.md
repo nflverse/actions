@@ -161,12 +161,18 @@ nflverse repo that uses `nflverse/actions/...`, rebuilt hourly by
 guga31bb's crontab, with a 3-hourly GitHub schedule as fallback):
 
 - **Recent runs**: the last 20 runs per workflow (pull requests excluded),
-  last run (and how it was started: dispatch by whom, GitHub schedule, push)
-  and last success, success rate and median duration. Workflows that fail, are disabled, or haven't run for
-  much longer than usual ("quiet", at least 3 days) come first.
+  last run (and how it was started: dispatch by whom, GitHub schedule, push),
+  last success and median duration. Workflows that fail, are disabled, or
+  haven't run for much longer than usual ("quiet", at least 3 days) come first.
 - **Usage by action**: which repos and workflows use each action, at which
   ref. Refs other than `vN` are highlighted, and actions nobody uses show up
   as unused.
+- **Data releases**: every release tag of
+  [nflverse-data](https://github.com/nflverse/nflverse-data/releases) with its
+  newest file, number of datasets, latest season and the workflow that builds
+  it, newest first.
+  Which workflow builds which tag is kept by hand in `RELEASE_WORKFLOWS` in the
+  script; add a line there when a workflow starts uploading to a new tag.
 - **How to read this**: what each flag and column means.
 - [`data.json`](https://nflverse.github.io/actions/data.json) has all of it.
 
