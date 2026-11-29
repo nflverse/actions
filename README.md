@@ -157,7 +157,8 @@ package's version and commit.
 
 <https://nflverse.github.io/actions/> lists every workflow in a public
 nflverse repo that uses `nflverse/actions/...`, rebuilt hourly by
-[`status-page.yaml`](.github/workflows/status-page.yaml):
+[`status-page.yaml`](.github/workflows/status-page.yaml) (dispatched by
+guga31bb's crontab, with a 3-hourly GitHub schedule as fallback):
 
 - **Recent runs**: the last 20 runs per workflow (pull requests excluded),
   last run and last success, success rate, median duration and the time of
