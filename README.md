@@ -14,7 +14,7 @@ per job), jobs run in a prebuilt image and only refresh what is outdated.
 | [`install-rclone`](install-rclone) | Pinned, checksum-verified rclone (Ubuntu's apt version fails on R2) |
 | [`app-token`](app-token) | Short-lived token of the "nflverse actions" GitHub App, limited to the repos and permissions a step needs. Replaces the org PATs |
 | [`enable-workflows`](.github/workflows/enable-workflows.yaml) | Daily job that re-enables scheduled workflows GitHub disabled for inactivity, replacing heartbeat commits |
-| [`status-page`](.github/workflows/status-page.yaml) | Hourly [status page](https://nflverse.github.io/actions/): every workflow that uses these actions, its recent runs, and which actions are used where |
+| [`status-page`](.github/workflows/status-page.yaml) | Hourly [status page](https://status.nflverse.com/): every workflow that uses these actions, its recent runs, and which actions are used where |
 
 Rollout status, open tasks and the repo migration plan: [ROLLOUT.md](ROLLOUT.md).
 
@@ -155,7 +155,7 @@ package's version and commit.
 
 ## Status page
 
-<https://nflverse.github.io/actions/> lists every workflow in a public
+<https://status.nflverse.com/> lists every workflow in a public
 nflverse repo that uses `nflverse/actions/...`, rebuilt hourly by
 [`status-page.yaml`](.github/workflows/status-page.yaml) (dispatched by
 guga31bb's crontab, with a 3-hourly GitHub schedule as fallback):
@@ -174,7 +174,7 @@ guga31bb's crontab, with a 3-hourly GitHub schedule as fallback):
   Which workflow builds which tag is kept by hand in `RELEASE_WORKFLOWS` in the
   script; add a line there when a workflow starts uploading to a new tag.
 - **How to read this**: what each flag and column means.
-- [`data.json`](https://nflverse.github.io/actions/data.json) has all of it.
+- [`data.json`](https://status.nflverse.com/data.json) has all of it.
 
 Rows are grouped by repo (order: `REPOS_FIRST`, the rest alphabetically,
 then `REPOS_LAST` in the script); switch to "Needs attention first" or filter with
@@ -193,7 +193,7 @@ The run strips on it are decoration, not live data.
 and no API calls, then open it:
 
 ```sh
-python3 .github/scripts/status_page.py --from https://nflverse.github.io/actions/data.json
+python3 .github/scripts/status_page.py --from https://status.nflverse.com/data.json
 open _site/index.html
 ```
 
