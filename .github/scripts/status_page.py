@@ -16,7 +16,7 @@ Env: GH_TOKEN (contents and actions read on the org's repos), OUT_DIR
 (default _site), RUNS (runs per workflow, default 20).
 
 Local preview, see the README ("Status page"):
-  python3 .github/scripts/status_page.py --from https://nflverse.github.io/actions/data.json
+  python3 .github/scripts/status_page.py --from https://status.nflverse.com/data.json
 renders the page from existing data, without a token or API calls, so
 changes to the page show up in a second. Without --from it fetches
 everything (GH_TOKEN=$(gh auth token)).
@@ -42,8 +42,9 @@ TOKEN = os.environ.get("GH_TOKEN")
 OUT_DIR = Path(os.environ.get("OUT_DIR", "_site"))
 RUNS = int(os.environ.get("RUNS", "20"))
 SELF = os.environ.get("GITHUB_REPOSITORY", f"{ORG}/actions")
-# Where GitHub Pages serves the page; link previews need absolute URLs
-PAGE_URL = "https://{}.github.io/{}/".format(*SELF.split("/"))
+# Where GitHub Pages serves the page (custom domain, set in the repo's Pages
+# settings); link previews need absolute URLs
+PAGE_URL = "https://status.nflverse.com/"
 # The data repo whose releases the load_*() functions read
 DATA_REPO = f"{ORG}/nflverse-data"
 # Which workflow builds which release tag of DATA_REPO, as repo/workflow file.
