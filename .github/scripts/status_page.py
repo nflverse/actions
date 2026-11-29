@@ -592,7 +592,7 @@ def page(data):
 <meta property="og:image" content="{e(PAGE_URL)}social-card.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="nflverse workflow status: every workflow that uses nflverse/actions and how its recent runs went">
+<meta property="og:image:alt" content="nflverse workflow status: every nflverse data workflow and how its recent runs went">
 <meta name="twitter:card" content="summary_large_image">
 <script>{THEME_HEAD}</script>
 <style>{CSS}</style></head><body><main>
