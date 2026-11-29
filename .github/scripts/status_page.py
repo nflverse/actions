@@ -420,10 +420,7 @@ def usage_rows(by_action):
     return "\n".join(rows)
 
 
-DESCRIPTION = (
-    f"Every workflow across the {ORG} org that uses {SELF}: "
-    "which actions at which ref, and how its recent runs went."
-)
+DESCRIPTION = f"Every {ORG} data workflow and how its recent runs went."
 
 # Theme: follows the system unless the switch sets data-theme on <html>
 DARK = """--bg:#0d1117;--fg:#e6edf3;--muted:#8d96a0;
