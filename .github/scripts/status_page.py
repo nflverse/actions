@@ -4,7 +4,9 @@ recent runs went.
 
 Scans .github/workflows/ of every public, non-archived nflverse repo for
 `uses: nflverse/actions/...@<ref>` and, for every workflow that has one,
-reads its recent runs. Writes
+reads its recent runs. Also lists the release tags of DATA_REPO with the
+date of their newest file, and which workflow builds each one
+(RELEASE_WORKFLOWS). Writes
 OUT_DIR/index.html (the page) and OUT_DIR/data.json (everything the page
 shows).
 
@@ -42,6 +44,38 @@ RUNS = int(os.environ.get("RUNS", "20"))
 SELF = os.environ.get("GITHUB_REPOSITORY", f"{ORG}/actions")
 # Where GitHub Pages serves the page; link previews need absolute URLs
 PAGE_URL = "https://{}.github.io/{}/".format(*SELF.split("/"))
+# The data repo whose releases the load_*() functions read
+DATA_REPO = f"{ORG}/nflverse-data"
+# Which workflow builds which release tag of DATA_REPO, as repo/workflow file.
+# Kept by hand: the uploads happen in R code, not in the workflow files, and
+# run times can't tell apart workflows that the same cron starts together.
+# A tag missing here shows up as "no workflow".
+RELEASE_WORKFLOWS = {
+    "pbp": "nflverse-pbp/update_data.yaml",
+    "stats_player": "nflverse-pbp/update_data.yaml",
+    "stats_team": "nflverse-pbp/update_data.yaml",
+    "pbp_participation": "nflverse-ftn/update_participation.yaml",
+    "ftn_charting": "nflverse-ftn/update_ftn.yaml",
+    "pfr_advstats": "nflverse-pfr/update_data.yaml",
+    "snap_counts": "nflverse-pfr/update_data.yaml",
+    "draft_picks": "nflverse-pfr/update_draft_picks.yaml",
+    "combine": "nflverse-pfr/update_combine.yaml",
+    "rosters": "nflverse-rosters/update_data.yaml",
+    "weekly_rosters": "nflverse-rosters/update_data.yaml",
+    "injuries": "nflverse-rosters/update_data.yaml",
+    "depth_charts": "nflverse-rosters/update_data.yaml",
+    "players": "nflverse-players/update_players.yaml",
+    "players_components": "nflverse-players/update_players.yaml",
+    "nextgen_stats": "ngs-data/update_ngs.yaml",
+    "contracts": "rotc/update_otc.yaml",
+    "schedules": "nfldata/release_games.yml",
+    "trades": "nfldata/release_trades.yml",
+    "espn_data": "espnscrapeR-data/update_qbr.yaml",
+}
+# Release tags left off the page
+RELEASES_IGNORED = {"test"}
+SEASON = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)")
+
 ROOT = Path(__file__).resolve().parents[2]
 # Logo, favicons (from nflverse/nflverse) and the 1200x630 social preview
 # card (social-card.png), copied next to index.html
@@ -232,12 +266,10 @@ def collect(workflows):
         w["url"] = f"https://github.com/{repo}/actions/workflows/{w['file']}"
         w["runs"] = [run_summary(r) for r in runs]
 
-        done = [r for r in w["runs"] if r["status"] == "completed"]
-        ok = [r for r in done if r["conclusion"] == "success"]
+        ok = [r for r in w["runs"] if r["conclusion"] == "success"]
         durations = [r["duration_s"] for r in ok if r["duration_s"] is not None]
         w["last_success"] = ok[0]["created_at"] if ok else None
         w["median_duration_s"] = int(statistics.median(durations)) if durations else None
-        w["success_rate"] = round(len(ok) / len(done), 2) if done else None
 
         w["flags"] = health(w)
     return workflows
@@ -259,6 +291,49 @@ def usage(workflows):
                 {"repo": w["repo"], "path": w["path"], "ref": u["ref"]}
             )
     return {a: by_action[a] for a in sorted(by_action)}
+
+
+def releases(workflows):
+    """Release tags of DATA_REPO, newest first, with the workflow that
+    builds each. The timestamp files the uploads add don't count as data."""
+    by_key = {f"{w['repo'].split('/')[1]}/{w['file']}": w for w in workflows}
+    try:
+        tags = list(paginate(f"repos/{DATA_REPO}/releases?per_page=100"))
+    except urllib.error.HTTPError as e:
+        warn(f"Can't read releases of {DATA_REPO}: HTTP {e.code}")
+        return []
+    out = []
+    for r in tags:
+        if r["tag_name"] in RELEASES_IGNORED or r["draft"]:
+            continue
+        files = [a for a in r["assets"] if not a["name"].startswith("timestamp.")]
+        newest = max((ts(a["updated_at"]) for a in files), default=None)
+        # Latest season among the files of the last upload (within a week of
+        # the newest), so old per-season files next to combined ones don't
+        # count
+        recent = [a for a in files if newest - ts(a["updated_at"]) < timedelta(days=7)]
+        seasons = [int(y) for a in recent for y in SEASON.findall(a["name"])]
+        key = RELEASE_WORKFLOWS.get(r["tag_name"])
+        w = by_key.get(key)
+        if key and not w:
+            warn(f"Release {r['tag_name']}: workflow {key} doesn't use {SELF} or doesn't exist")
+        # No "stale" flag from comparing with the workflow's runs: workflows
+        # skip the upload when nothing changed (no new games, same trades)
+        flags = [] if files else ["empty"]
+        out.append({
+            "tag": r["tag_name"],
+            "url": r["html_url"],
+            "description": (r.get("body") or "").strip().split("\n")[0][:200],
+            # One per dataset, not per format: pbp_2026.rds, .csv, .parquet,
+            # ... count once
+            "datasets": len({a["name"].split(".", 1)[0] for a in files}),
+            "newest_file": iso(newest) if newest else None,
+            "season": max(seasons, default=None),
+            "downloads": sum(a["download_count"] for a in files),
+            "workflow": key,
+            "flags": flags,
+        })
+    return sorted(out, key=lambda x: x["newest_file"] or "", reverse=True)
 
 
 # --- page -------------------------------------------------------------------
@@ -360,7 +435,7 @@ def group_row(repo, wfs):
     )
     n = len(wfs)
     return (
-        f'<tr class="group" data-repo="{e(repo)}"><td colspan="7">'
+        f'<tr class="group" data-repo="{e(repo)}"><td colspan="6">'
         f'<a href="https://github.com/{e(repo)}">{e(repo.split("/")[1])}</a>'
         f' <span class="muted">{n} workflow{"s" * (n != 1)}</span> {flags}</td></tr>'
     )
@@ -370,7 +445,6 @@ def workflow_row(w):
     runs = "".join(run_cell(r) for r in reversed(w["runs"][:RUNS]))
     pad = '<span class="run empty"></span>' * (RUNS - len(w["runs"][:RUNS]))
     flags = "".join(f'<span class="flag {e(f.replace(" ", "-"))}">{e(f)}</span>' for f in w["flags"])
-    rate = f"{round(w['success_rate'] * 100)}%" if w["success_rate"] is not None else "–"
     last = w["runs"][0]["created_at"] if w["runs"] else None
     via = f'<div class="sub muted">{e(trigger(w["runs"][0]))}</div>' if w["runs"] else ""
     actions = ", ".join(sorted({u["action"] for u in w["uses"]}))
@@ -381,10 +455,52 @@ def workflow_row(w):
 <td class="runs"><div class="strip">{pad}{runs}</div></td>
 <td>{time_tag(last)}{via}</td>
 <td>{time_tag(w['last_success'])}</td>
-<td class="num">{rate}</td>
 <td class="num">{fmt_s(w['median_duration_s'])}</td>
 <td>{flags}</td>
 </tr>"""
+
+
+def code_spans(text):
+    """Escaped text with its `code` spans (from release notes) as <code>."""
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", e(text))
+
+
+def release_rows(rels, workflows):
+    by_key = {f"{w['repo'].split('/')[1]}/{w['file']}": w for w in workflows}
+    rows = []
+    for r in sorted(rels, key=lambda x: x["newest_file"] or "", reverse=True):
+        w = by_key.get(r["workflow"])
+        if w:
+            built = (
+                f'<a href="{e(w["url"])}">{e(w["name"])}</a>'
+                f'<div class="sub">{e(r["workflow"])}</div>'
+            )
+        elif r["workflow"]:
+            built = f'<span class="muted">{e(r["workflow"])}</span>'
+        else:
+            built = '<span class="muted">no workflow</span>'
+        flags = "".join(f'<span class="flag {e(f)}">{e(f)}</span>' for f in r["flags"])
+        # The workflow's own trouble shows here too: it's why a tag goes stale
+        if w:
+            flags += "".join(
+                f'<span class="flag {e(f.replace(" ", "-"))}">workflow {e(f)}</span>'
+                for f in w["flags"]
+            )
+        parts = [r["tag"], r["workflow"] or "no workflow", *r["flags"]]
+        if w:
+            parts += [w["name"], *w["flags"]]
+        search = " ".join(parts).lower()
+        rows.append(
+            f"""<tr class="relrow" data-search="{e(search)}">
+<td class="wf"><a href="{e(r['url'])}"><code>{e(r['tag'])}</code></a>
+<div class="sub muted">{code_spans(r['description'])}</div></td>
+<td>{time_tag(r['newest_file'])}</td>
+<td class="num">{r['season'] or '–'}</td>
+<td class="num">{r['datasets']}</td>
+<td class="wf">{built}</td>
+<td>{flags}</td></tr>"""
+        )
+    return "\n".join(rows)
 
 
 def usage_rows(by_action):
@@ -537,6 +653,7 @@ const q=document.getElementById('q'),sort=document.getElementById('sort');
 const body=document.getElementById('wfbody'),table=body.closest('table');
 const groups=[...body.querySelectorAll('tr.group')],rows=[...body.querySelectorAll('tr.wfrow')];
 const uses=[...document.querySelectorAll('tr.userow')];
+const rels=[...document.querySelectorAll('tr.relrow')],relnone=document.getElementById('relnone');
 const grouped=[...body.children],count=document.getElementById('count');
 const none=document.getElementById('none'),usenone=document.getElementById('usenone');
 const params=new URLSearchParams(location.search);
@@ -548,6 +665,7 @@ function apply(){
   for(const r of rows){const ok=hit(r);r.hidden=!ok;shown+=ok}
   for(const g of groups)g.hidden=!rows.some(r=>r.dataset.repo===g.dataset.repo&&!r.hidden);
   let ushown=0;for(const u of uses){const ok=hit(u);u.hidden=!ok;ushown+=ok}
+  if(rels.length){let rshown=0;for(const r of rels){const ok=hit(r);r.hidden=!ok;rshown+=ok}relnone.hidden=rshown>0}
   none.hidden=shown>0;usenone.hidden=ushown>0;
   const attention=sort.value==='attention';
   table.classList.toggle('by-attention',attention);
@@ -577,6 +695,7 @@ def page(data):
         ("warn" if count("disabled") else "", count("disabled"), "disabled"),
         ("warn" if count("quiet") else "", count("quiet"), "quiet"),
     ]
+    rels = data.get("releases", [])
     tiles_html = "".join(
         f'<div class="tile {c}"><b>{n}</b><span>{e(l)}</span></div>' for c, n, l in tiles
     )
@@ -614,7 +733,8 @@ def page(data):
 <style>{CSS}</style></head><body><main>
 <div class="top"><div>
 <h1>nflverse workflow status</h1>
-<div class="muted">Workflows that use <a href="https://github.com/{e(SELF)}">{e(SELF)}</a>.
+<div class="muted">Workflows that use <a href="https://github.com/{e(SELF)}">{e(SELF)}</a>
+and the <a href="#releases">{e(DATA_REPO.split("/")[1])} releases</a> they build.
 Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos scanned.</div>
 </div>
 <div class="brand">
@@ -643,12 +763,25 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <a href="#how-to-read">How to read this</a></span></div>
 <div class="scroll"><table>
 <thead><tr><th>Workflow</th><th>Runs</th><th>Last run</th><th>Last success</th>
-<th class="num">Success</th><th class="num">Median time</th><th></th></tr></thead>
+<th class="num">Median time</th><th></th></tr></thead>
 <tbody id="wfbody">
 {rows}
-<tr class="none" id="none" hidden><td colspan="7">No workflows match</td></tr>
+<tr class="none" id="none" hidden><td colspan="6">No workflows match</td></tr>
 </tbody></table></div>
 
+
+<h2 id="releases">Data releases</h2>
+<div class="legend"><span>Release tags of
+<a href="https://github.com/{e(DATA_REPO)}/releases">{e(DATA_REPO)}</a>, the files the
+<code>load_*()</code> functions read, newest first.
+<a href="#how-to-read">How to read this</a></span></div>
+<div class="scroll"><table>
+<thead><tr><th>Tag</th><th>Newest file</th><th class="num">Season</th><th class="num">Datasets</th>
+<th>Built by</th><th></th></tr></thead>
+<tbody>
+{release_rows(rels, wfs)}
+<tr class="none" id="relnone"{" hidden" if rels else ""}><td colspan="6">{"No releases match" if rels else "No release data"}</td></tr>
+</tbody></table></div>
 
 <h2>Usage by action</h2>
 <div class="scroll"><table>
@@ -678,8 +811,14 @@ hover or focus one for its result, trigger, time and duration, click it to open 
 <b>Last run</b>: when it started and how: <i>dispatch by …</i> (started with the API or the
 Run button, such as a cron job outside GitHub), <i>GitHub schedule</i> (the workflow's own
 <code>cron</code>), push, and so on.
-<b>Success</b>: share of finished runs among the last {RUNS} that succeeded.
-<b>Median time</b>: of the successful ones.</p>
+<b>Median time</b>: how long the successful runs among them took.</p>
+<p><b>Data releases</b>: <b>Newest file</b> is the tag's last upload (the timestamp
+files don't count). Workflows upload only when something changed, so an old date next
+to a green workflow can be fine, such as no new games. <b>Datasets</b>: files counted
+once whatever formats they come in (rds, csv, parquet, ...). <b>Season</b>: the latest season
+in the names of the files from that last upload. <b>Built by</b>: the workflow that
+uploads to the tag, with its own flags; <i>no workflow</i> means the tag is updated by
+hand or not at all.</p>
 </div>
 {warn_html}
 <footer>Built by <a href="https://github.com/{e(SELF)}/blob/main/.github/workflows/status-page.yaml">status-page.yaml</a>
@@ -723,6 +862,7 @@ def main():
         "repos_scanned": repos_scanned,
         "workflows": workflows,
         "usage": usage(workflows),
+        "releases": releases(workflows),
         "warnings": warnings,
     }
     write_site(data)
@@ -737,6 +877,9 @@ def main():
             )
             for w in bad:
                 f.write(f"- failing: [{w['repo']} {w['name']}]({w['url']})\n")
+            for r in data["releases"]:
+                for flag in r["flags"]:
+                    f.write(f"- release {flag}: [{r['tag']}]({r['url']})\n")
     print(f"Wrote {OUT_DIR}/index.html, {len(warnings)} warnings")
 
 
