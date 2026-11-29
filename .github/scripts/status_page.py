@@ -40,8 +40,11 @@ TOKEN = os.environ.get("GH_TOKEN")
 OUT_DIR = Path(os.environ.get("OUT_DIR", "_site"))
 RUNS = int(os.environ.get("RUNS", "20"))
 SELF = os.environ.get("GITHUB_REPOSITORY", f"{ORG}/actions")
+# Where GitHub Pages serves the page; link previews need absolute URLs
+PAGE_URL = "https://{}.github.io/{}/".format(*SELF.split("/"))
 ROOT = Path(__file__).resolve().parents[2]
-# Logo and favicons (from nflverse/nflverse), copied next to index.html
+# Logo, favicons (from nflverse/nflverse) and the 1200x630 social preview
+# card (social-card.png), copied next to index.html
 ASSETS = ROOT / ".github" / "status-page"
 
 USES = re.compile(
@@ -417,6 +420,11 @@ def usage_rows(by_action):
     return "\n".join(rows)
 
 
+DESCRIPTION = (
+    f"Every workflow across the {ORG} org that uses {SELF}: "
+    "which actions at which ref, and how its recent runs went."
+)
+
 # Theme: follows the system unless the switch sets data-theme on <html>
 DARK = """--bg:#0d1117;--fg:#e6edf3;--muted:#8d96a0;
 --line:#30363d;--head:#161b22;--ok:#3fb950;--fail:#f85149;--cancel:#6e7681;
@@ -575,6 +583,17 @@ def page(data):
 <title>nflverse workflow status</title>
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="description" content="{e(DESCRIPTION)}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="nflverse">
+<meta property="og:title" content="nflverse workflow status">
+<meta property="og:description" content="{e(DESCRIPTION)}">
+<meta property="og:url" content="{e(PAGE_URL)}">
+<meta property="og:image" content="{e(PAGE_URL)}social-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="nflverse workflow status: every workflow that uses nflverse/actions and how its recent runs went">
+<meta name="twitter:card" content="summary_large_image">
 <script>{THEME_HEAD}</script>
 <style>{CSS}</style></head><body><main>
 <div class="top"><div>
