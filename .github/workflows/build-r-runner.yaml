@@ -98,6 +98,9 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: images/r-runner
+          # pak looks up GitHub packages in packages.txt
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
           # zstd layers unpack much faster than gzip, which is a large part of
           # every job's image pull. force-compression recompresses the base
           # image layers too.

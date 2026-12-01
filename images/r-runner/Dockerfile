@@ -64,10 +64,17 @@ RUN . /etc/os-release && export VERSION_CODENAME \
 # with the version number. The setup action compares RemoteSha with GitHub
 # HEAD, so we reinstall every package that comes from r-universe with
 # install.packages(), which keeps r-universe's DESCRIPTION as is.
+# Packages listed as owner/repo come from GitHub, where pak records the commit.
+# The optional build secret github_token avoids GitHub's anonymous rate limit
+# and doesn't end up in the image.
 # Help pages, HTML docs and vignettes are removed in the same layer to make the
 # image smaller to pull. Jobs never read them.
 COPY packages.txt /tmp/build/packages.txt
-RUN Rscript -e ' \
+RUN --mount=type=secret,id=github_token \
+  if [ -s /run/secrets/github_token ]; then \
+    GITHUB_PAT="$(cat /run/secrets/github_token)" && export GITHUB_PAT; \
+  fi \
+  && Rscript -e ' \
     pkgs <- readLines("/tmp/build/packages.txt"); \
     pkgs <- trimws(sub("#.*", "", pkgs)); \
     pkgs <- pkgs[nzchar(pkgs)]; \
@@ -83,7 +90,7 @@ RUN Rscript -e ' \
   && rm -rf /tmp/build /tmp/Rtmp* /var/lib/apt/lists/*
 
 # Smoke test: fail the build if a package is missing or can't be loaded, or if
-# an r-universe package lost its commit SHA
+# an r-universe or GitHub package lost its commit SHA
 COPY packages.txt /tmp/packages.txt
 RUN gh --version && git --version && jq --version \
   && Rscript -e ' \
@@ -91,15 +98,17 @@ RUN gh --version && git --version && jq --version \
     pkgs <- trimws(sub("#.*", "", pkgs)); \
     pkgs <- pkgs[nzchar(pkgs)]; \
     universe <- rownames(available.packages(repos = getOption("repos")[["nflverse"]])); \
+    from_github <- basename(pkgs[grepl("/", pkgs, fixed = TRUE)]); \
+    pkgs <- basename(pkgs); \
     for (p in c(pkgs, "pak")) { \
       loadNamespace(p); \
       cat(p, format(packageVersion(p)), packageDescription(p)$RemoteSha, "\n") \
     }; \
-    for (p in intersect(pkgs, universe)) { \
+    for (p in c(intersect(pkgs, universe), from_github)) { \
       sha <- packageDescription(p, fields = "RemoteSha"); \
       if (!grepl("^[0-9a-f]{40}$", sha)) { \
         stop(p, " has RemoteSha ", sha, " instead of a commit. ", \
-             "Did the install.packages() reinstall fail?") \
+             "Did the install.packages() reinstall or GitHub install fail?") \
       } \
     } \
   ' \
