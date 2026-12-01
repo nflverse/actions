@@ -1,5 +1,6 @@
 # R packages preinstalled in ghcr.io/nflverse/r-runner. One package per line.
 # Their hard dependencies are installed as well.
+# Use owner/repo for public packages that are only on GitHub.
 # Only public packages! Private nflverse packages are installed at job time by
 # the setup action. Their dependencies belong in this list though.
 
@@ -9,6 +10,9 @@ nflversedata
 nflfastR
 fastrmodels
 gsisdecoder
+
+# nflverse (from GitHub, not on r-universe)
+nflverse/undercover
 
 # Data handling
 arrow
@@ -34,6 +38,9 @@ httr2
 rvest
 gh
 piggyback
+
+# PDF
+pdftools
 
 # Utilities
 cli
