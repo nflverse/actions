@@ -391,6 +391,8 @@ jobs:
             packages: nflverse/nflverse-data
           - repo: nflverse-data
             packages: nflverse/nflverse-data nflverse/nflreadr
+          - repo: nflverse-games
+            packages: nflverse/nflapi nflverse/nflverse-espn nflverse/nflverse-data nflverse/nflreadr
     name: consumer ${{ matrix.repo }}
     runs-on: ubuntu-latest
     container: ${{ inputs.image || 'ghcr.io/nflverse/r-runner:latest' }}
