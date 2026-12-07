@@ -48,6 +48,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           OUT_DIR: _site
+          # Failing workflows go to Discord, only from the build that deploys
+          DISCORD_WEBHOOK_URL: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.DISCORD_WEBHOOK_URL || '' }}
         run: python3 .github/scripts/status_page.py
 
       - uses: actions/upload-pages-artifact@v5
@@ -67,3 +69,21 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v5
+
+  # The status page can't report its own failures: post them to Discord too
+  # (when the build before worked, then once a day while it stays broken)
+  report:
+    needs: [build, deploy]
+    if: failure() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Post to Discord
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 .github/scripts/status_page.py --report-broken
