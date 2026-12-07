@@ -160,7 +160,7 @@ nflverse repo that uses `nflverse/actions/...`, rebuilt hourly by
 [`status-page.yaml`](.github/workflows/status-page.yaml) (dispatched by
 guga31bb's crontab, with a 3-hourly GitHub schedule as fallback):
 
-- **Recent runs**: one line per workflow: the last 20 runs (pull requests
+- **Recent runs**: one line per workflow (two on phones): the last 20 runs (pull requests
   excluded), last run, who triggered it (GitHub schedule, or the person who
   dispatched or pushed, by first name for the logins in `PEOPLE` in the
   script) and median duration. "Needs attention first" puts workflows that

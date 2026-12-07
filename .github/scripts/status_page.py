@@ -479,7 +479,7 @@ def group_row(repo, wfs):
     n = len(wfs)
     # The JS redoes the count and flags for the workflows the checkboxes show
     return (
-        f'<tr class="group" data-repo="{e(repo)}"><td colspan="6">'
+        f'<tr class="group" data-repo="{e(repo)}"><td colspan="4">'
         f'{e(repo.split("/")[1])}'
         f' <span class="muted gcount">{n} workflow{"s" * (n != 1)}</span>'
         f' <span class="gflags">{flags}</span></td></tr>'
@@ -498,19 +498,17 @@ def workflow_row(w):
     flags = "".join(f'<span class="flag {e(f.replace(" ", "-"))}">{e(f)}</span>' for f in w["flags"])
     last = w["runs"][0]["created_at"] if w["runs"] else None
     by = (
-        f'<span title="{e(trigger(w["runs"][0]))}">{e(triggered_by(w["runs"][0]))}</span>'
+        f'<span class="muted" title="{e(trigger(w["runs"][0]))}"> · {e(triggered_by(w["runs"][0]))}</span>'
         if w["runs"]
-        else '<span class="muted">–</span>'
+        else ""
     )
     hide = hidden_as(w)
     hide = f' data-hide="{hide}"' if hide else ""
     return f"""<tr class="wfrow" data-repo="{e(w['repo'])}" data-rank="{rank(w)}" data-search="{e(search_text(w))}" data-flags="{e(",".join(w["flags"]))}"{hide}>
-<td class="wf"><a href="{e(w['url'])}" title="{e(w['repo'].split('/')[1])}/{e(w['file'])}">{e(w['name'])}</a></td>
+<td class="wf"><div class="name"><a href="{e(w['url'])}" title="{e(w['name'])} ({e(w['repo'].split('/')[1])}/{e(w['file'])})">{e(w['name'])}</a>{flags}</div></td>
 <td class="runs"><div class="strip">{pad}{runs}</div></td>
-<td>{time_tag(last)}</td>
-<td>{by}</td>
-<td class="num">{fmt_s(w['median_duration_s'])}</td>
-<td>{flags}</td>
+<td class="last">{time_tag(last)}{by}</td>
+<td class="num med">{fmt_s(w['median_duration_s'])}</td>
 </tr>"""
 
 
@@ -633,8 +631,13 @@ border-bottom:0;box-shadow:inset 0 -1px 0 var(--line)}
 td{white-space:nowrap}td.wf,th:first-child{white-space:normal;min-width:220px;width:30%}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .strip{display:flex;gap:2px}
-tr.wfrow td{vertical-align:middle;padding-top:6px;padding-bottom:6px}
-.run{display:block;width:10px;height:22px;border-radius:2px;background:var(--cancel)}
+tr.wfrow td{vertical-align:middle;padding-top:3px;padding-bottom:3px}
+/* Workflow names stay on one line, cut with … (full name on hover) */
+tr.wfrow td.wf{max-width:0}
+.name{display:flex;align-items:center;gap:6px;min-width:0}
+.name a{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.name .flag{flex:none;margin:0}
+.run{display:block;width:10px;height:16px;border-radius:2px;background:var(--cancel)}
 .run.success{background:var(--ok)}.run.failure,.run.timed_out,.run.startup_failure{background:var(--fail)}
 .run.running{background:var(--run)}.run.empty{background:var(--empty)}
 .run:hover{outline:2px solid var(--fg);outline-offset:1px}
@@ -657,13 +660,26 @@ border:1px solid var(--control);border-radius:6px;padding:5px 10px}
 .toolbar input[type=checkbox]{margin:0;accent-color:var(--link)}
 .toolbar .count{font-size:12px;color:var(--muted)}
 kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:4px;padding:0 4px}
-tr.group td{background:var(--head);font-weight:600;padding:6px 10px}
+tr.group td{background:var(--head);font-weight:600;padding:4px 10px}
 tr.group .flag,tr.group .muted{font-weight:normal;margin-left:6px}
 .by-attention tr.group{display:none}
 tr.none td{text-align:center;color:var(--muted);padding:20px}
 .help{max-width:780px}.help p{margin:8px 0}
 .help dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 12px;margin:12px 0}
 .help dt{margin:0}.help dd{margin:0}
+/* Phones: each workflow becomes a two-line card, name and median time on
+   top, run strip and last run below */
+@media (max-width:640px){
+#wfbody,#wfbody tr,#wfbody td{display:block}
+table:has(#wfbody) thead{display:none}
+#wfbody tr.wfrow{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;align-items:center;
+padding:8px 10px;border-bottom:1px solid var(--line)}
+#wfbody tr.wfrow td{padding:0;border:0;min-width:0;max-width:none;width:auto}
+#wfbody td.wf{grid-area:1/1/2/3}#wfbody td.med{grid-area:1/3}
+#wfbody td.runs{grid-area:2/1}#wfbody .run{width:8px}
+#wfbody td.last{grid-area:2/2/3/4;overflow:hidden;text-overflow:ellipsis;font-size:12px;color:var(--muted)}
+#wfbody td.last time{color:var(--fg)}
+#wfbody tr.wfrow:last-child{border-bottom:0}}
 [hidden]{display:none!important}
 """
 
@@ -848,11 +864,11 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <span>Last {RUNS} runs, newest on the right, pull requests excluded.
 <a href="#how-to-read">How to read this</a></span></div>
 <div class="scroll"><table>
-<thead><tr><th>Workflow</th><th>Runs</th><th>Last run</th><th>Triggered by</th>
-<th class="num">Median time</th><th></th></tr></thead>
+<thead><tr><th>Workflow</th><th>Runs</th><th>Last run · triggered by</th>
+<th class="num">Median time</th></tr></thead>
 <tbody id="wfbody">
 {rows}
-<tr class="none" id="none" hidden><td colspan="6">No workflows match</td></tr>
+<tr class="none" id="none" hidden><td colspan="4">No workflows match</td></tr>
 </tbody></table></div>
 
 
@@ -897,10 +913,10 @@ you tick <i>Show … without runs</i> next to the filter.</dd>
 </dl>
 <p><b>Runs</b>: the last {RUNS} runs, newest on the right, pull requests excluded;
 hover or focus one for its result, trigger, time and duration, click it to open the run.
-<b>Last run</b>: when it started. <b>Triggered by</b>: who started it with the API or the
+<b>Last run · triggered by</b>: when it started, and who started it with the API or the
 Run button (such as a cron job outside GitHub), with the event if it wasn't a dispatch
 (push, ...), or <i>GitHub schedule</i> (the workflow's own <code>cron</code>).
-Hover a workflow's name for its file.
+Hover a workflow's name for its full name and file.
 <b>Median time</b>: how long the successful runs among them took.</p>
 <p><b>Data releases</b>: <b>Newest file</b> is the tag's last upload (the timestamp
 files don't count). Workflows upload only when something changed, so an old date next
