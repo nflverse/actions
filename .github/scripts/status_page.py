@@ -346,6 +346,7 @@ ORDER = {"failing": 0, "disabled": 1, "quiet": 2, "no runs": 3}
 REPOS_FIRST = [
     "nflverse-pbp",
     "nflverse-pbp-internal",
+    "nflverse-games",
     "nflverse-pfr",
     "nflverse-ftn",
     "nflverse-rosters",
