@@ -570,6 +570,8 @@ PEOPLE = {
     "tanho63": "Tan",
     "john-b-edwards": "John",
     "leesharpe": "Lee",
+    # droplet cron jobs dispatch through droplet/gh-as-app
+    "nflverse-actions[bot]": "cron",
 }
 
 

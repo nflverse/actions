@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Run a gh command as the "nflverse actions" GitHub App instead of a person.
+#
+#   gh-as-app workflow run update_data.yaml -R nflverse/nflverse-pbp [-f key=value ...]
+#
+# Takes the same arguments as gh. It mints an installation token with only
+# Actions: write on the repo named by -R/--repo, runs gh with it, then revokes
+# the token. Runs started this way have nflverse-actions[bot] as their actor,
+# so GitHub sends no failure mails or notifications to anyone (failures go to
+# Discord through the status page instead).
+#
+# Needs bash, openssl, curl and gh. Configuration, all optional:
+#   NFLVERSE_APP_KEY        private key file of the app
+#                           (default ~/.config/nflverse-app/private-key.pem)
+#   NFLVERSE_APP_CLIENT_ID  client ID of the app (default below)
+#   NFLVERSE_APP_INSTALL_ID installation ID in the nflverse org (default below)
+
+set -euo pipefail
+
+key=${NFLVERSE_APP_KEY:-$HOME/.config/nflverse-app/private-key.pem}
+client_id=${NFLVERSE_APP_CLIENT_ID:-Iv23liTrm2qOhUAOKljt}
+install_id=${NFLVERSE_APP_INSTALL_ID:-186618611}
+api=https://api.github.com
+
+die() { echo "gh-as-app: $*" >&2; exit 1; }
+
+[ -r "$key" ] || die "cannot read private key $key"
+
+# The token is limited to the one repository the command names
+repo=""
+prev=""
+for a in "$@"; do
+  case "$prev" in -R|--repo) repo=$a ;; esac
+  case "$a" in --repo=*) repo=${a#--repo=} ;; esac
+  prev=$a
+done
+[ -n "$repo" ] || die "name the repository with -R owner/repo"
+repo_name=${repo#*/}
+[[ "$repo_name" =~ ^[A-Za-z0-9._-]+$ ]] || die "bad repository '$repo'"
+
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+# App JWT, valid 9 minutes (backdated 60s against clock drift)
+now=$(date +%s)
+header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$client_id" | b64url)
+signature=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key" -binary | b64url)
+jwt="$header.$payload.$signature"
+
+response=$(curl -sS -X POST \
+  -H "Authorization: Bearer $jwt" \
+  -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2022-11-28" \
+  -d "{\"repositories\":[\"$repo_name\"],\"permissions\":{\"actions\":\"write\"}}" \
+  "$api/app/installations/$install_id/access_tokens")
+
+token=$(printf '%s' "$response" | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' | head -n 1)
+[ -n "$token" ] || die "no installation token: $(printf '%s' "$response" | tr -d '\n' | head -c 300)"
+
+revoke() {
+  curl -sS -o /dev/null -X DELETE \
+    -H "Authorization: Bearer $token" \
+    -H "Accept: application/vnd.github+json" \
+    "$api/installation/token" || true
+}
+trap revoke EXIT
+
+# GH_TOKEN overrides any gh login on the machine for this command only
+GH_TOKEN=$token GH_HOST=github.com gh "$@"
