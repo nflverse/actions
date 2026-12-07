@@ -75,6 +75,10 @@ RELEASE_WORKFLOWS = {
 }
 # Release tags left off the page
 RELEASES_IGNORED = {"test"}
+# Workflows (repo/workflow file) left out of the runs table: they use
+# nflverse/actions but don't update data, such as package checks. They still
+# count in "Usage by action", since a change to an action affects them too.
+WORKFLOWS_IGNORED = {"nflverse-players/R-CMD-check.yaml"}
 SEASON = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)")
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -297,7 +301,7 @@ def usage(workflows):
 def releases(workflows):
     """Release tags of DATA_REPO, newest first, with the workflow that
     builds each. The timestamp files the uploads add don't count as data."""
-    by_key = {f"{w['repo'].split('/')[1]}/{w['file']}": w for w in workflows}
+    by_key = {wf_key(w): w for w in workflows}
     try:
         tags = list(paginate(f"repos/{DATA_REPO}/releases?per_page=100"))
     except urllib.error.HTTPError as e:
@@ -364,6 +368,11 @@ def repo_key(repo):
     if name in REPOS_LAST:
         return (2, REPOS_LAST.index(name), "")
     return (1, 0, name.lower())
+
+
+def wf_key(w):
+    """repo/workflow file, as in RELEASE_WORKFLOWS and WORKFLOWS_IGNORED."""
+    return f"{w['repo'].split('/')[1]}/{w['file']}"
 
 
 def e(s):
@@ -468,7 +477,7 @@ def code_spans(text):
 
 
 def release_rows(rels, workflows):
-    by_key = {f"{w['repo'].split('/')[1]}/{w['file']}": w for w in workflows}
+    by_key = {wf_key(w): w for w in workflows}
     rows = []
     for r in sorted(rels, key=lambda x: x["newest_file"] or "", reverse=True):
         w = by_key.get(r["workflow"])
@@ -688,7 +697,10 @@ apply();
 
 
 def page(data):
-    wfs = sorted(data["workflows"], key=lambda w: (repo_key(w["repo"]), w["file"]))
+    wfs = sorted(
+        (w for w in data["workflows"] if wf_key(w) not in WORKFLOWS_IGNORED),
+        key=lambda w: (repo_key(w["repo"]), w["file"]),
+    )
     count = lambda f: sum(f in w["flags"] for w in wfs)
     tiles = [
         ("", len(wfs), "workflows"),
