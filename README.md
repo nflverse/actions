@@ -220,6 +220,23 @@ After the first run, `--from _site/data.json` re-renders from the local copy
 `GH_TOKEN=$(gh auth token)` (about 90s). Pull requests that change the page
 also build it without deploying (artifact `github-pages` of the run).
 
+## Dispatching from the droplet
+
+Most data workflows are started by cron jobs on Ben's droplet. They run
+[`droplet/gh-as-app`](droplet/gh-as-app) instead of plain `gh`, so the runs
+are started by `nflverse-actions[bot]` and GitHub mails nobody about failures
+(those go to Discord). It takes the same arguments as `gh` and mints a token
+with only Actions: write on the repo given by `-R`:
+
+```sh
+gh-as-app workflow run update_data.yaml -R nflverse/nflverse-pbp
+```
+
+It needs a private key of the "nflverse actions" app at
+`~/.config/nflverse-app/private-key.pem` (or `NFLVERSE_APP_KEY`). The droplet
+has its own key, so it can be revoked in the app settings without touching
+the workflows' `NFLVERSE_APP_PRIVATE_KEY`.
+
 ## Rules
 
 - **Set `shell: bash` in container jobs.** `run:` steps in a job with
