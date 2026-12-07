@@ -4,7 +4,7 @@ Moving nflverse data update workflows from `setup-r` + `setup-r-dependencies`
 (60–110s setup per job) to `ghcr.io/nflverse/r-runner` + the actions in this
 repo. Pattern first proven in nflverse-pbp #106/#107.
 
-Last updated: 2026-11-28
+Last updated: 2026-12-06
 
 ## Decisions
 
@@ -87,8 +87,12 @@ Last updated: 2026-11-28
 - [x] `nflverse.workflows` R package retired 2026-11-28: no workflow calls
       it anymore, nflverse-workflows repo archived (read-only, unarchive to
       revive).
-- [ ] Checks: rotc player details split at its first run (Sun 2026-11-29
-      04:29 UTC); nfldata's first app-token upload at Lee's next games push.
+- [x] rotc player details split checked: the runs of 2026-11-29 and
+      2026-12-06 succeeded (1h each).
+- [ ] Checks: nfldata's first app-token upload at Lee's next games push.
+- [ ] rotc moves from GitHub schedules to guga's crontab (rotc branch
+      `overhaul`, not merged yet): add its two crontab lines when it merges,
+      because the branch removes `schedule:`. See the rotc row below.
 
 ## How to migrate a repo
 
@@ -183,7 +187,7 @@ Setup / total seconds from the latest successful run before migration.
 | 3 | nflverse-ftn (4 workflows) | 81 / 91 | `nflverse/nflverse-data nflverse/nflreadr`, `install-local: true` | **Done** (nflverse-ftn#10, 2026-11-27): ~25s per run (was 80–94s, outliers up to 23 min). App tokens per workflow for nflverse-ftn (`raw`) and/or nflverse-data (`ftn_charting`, `pbp_participation`). Real job names. `rebuild` has never run: its token lasts 1 hour |
 | 4 | nflverse-rosters `update_data` (rosters, injuries, depth charts) | 50–111 / 64–250 | `nflverse/nflapi nflverse/ngsscrapR nflverse/nflverse-espn nflverse/nflverse-players nflverse/nflverse-data nflverse/nflreadr` (DESCRIPTION deps, `setup` installs them) | **Done** (nflverse-rosters#105, 2026-11-28): one `update_data.yaml` replaces the three workflows, current season only, input `datasets` (all, rosters, injuries, depth_charts), `all` skips injuries Mar–Aug. One dispatch per day in guga's crontab, GitHub schedule off. Jobs 51–103s, run ~1:50. Read token nflapi/ngsscrapR/nflverse-espn, write nflverse-data. Dropped: officials (NGS 403 since 2026-09-03), NFL Data Exchange (dead; `NFLDX_*` secrets deleted), duplicate weekly roster upload. Stale `roster_2026.qs` / `depth_charts_2026.qs` deleted |
 | 4 | nflverse-pfr `update_data` (snap counts, adv stats), `update_combine`, `update_draft_picks` | 58–92 / 65–416 | `nflverse/nflverse-data nflverse/nflreadr nflverse/undercover` (scripts use `pkgload::load_all()`, no `install-local`) | **Done** (nflverse-pfr#46, 2026-11-28): `update_data.yaml` replaces snap counts + adv stats, input `datasets` (all, snap_counts, adv_stats), dispatched every 6h in season by guga's crontab (GitHub schedule off). Jobs 54–117s, setup 18–19s. Write token nflverse-pfr (piggyback raw releases, `GITHUB_PAT`) + nflverse-data. Combine and draft picks keep their GitHub schedules (not in guga's crontab), moved off `:00`, write nflverse-data; **untested, check at their first runs in 2027** (combine Mar 3, draft picks: Wednesdays in Jan, daily Feb 1–15). Season-level adv stats failed 2026-10-01 to 2026-11-28 (direct `rvest::read_html()` to PFR blocked on runners), fixed in nflverse-pfr#47 via ScrapeOps (+4 requests per run) |
-| 4 | rotc `update_otc` (player IDs → contracts), `update_otc_player_details` | 62–85 / 106–9541 | `nflverse/nflverse-data nflverse/nflreadr`, `install-local: true` | **Done** (rotc#16, 2026-11-28): GitHub schedules (no external dispatch), off `:00`. Player IDs and contracts are one workflow with two jobs (contracts reads the fresh `otc_players`). Jobs 40–66s. Player details scrapes 4,649 pages in 1–3 h: split into scrape script (no token) → token → release script. **First run of the split: Sun 2026-11-29 04:29 UTC, check it.** Write token nflverse-data only. Deleted stale `otc_players.qs`, `historical_contracts.qs`, `historical_contracts.csv.gz` (2022) |
+| 4 | rotc `update_otc` (player IDs → contracts), `update_otc_player_details` | 62–85 / 106–9541 | `nflverse/nflverse-data nflverse/nflreadr`, `install-local: true` | **Done** (rotc#16, 2026-11-28): Player IDs and contracts are one workflow with two jobs (contracts reads the fresh `otc_players`). Jobs 40–66s. Player details scrapes 4,649 pages in about 1 h: split into scrape script (no token) → token → release script, first runs 2026-11-29 and 2026-12-06 succeeded. Write token nflverse-data only. Still on GitHub schedules on main, which in November started a median 8.9 h (contracts) and 7.6 h (player details) late, up to 21 h. **Next** (rotc branch `overhaul`): `schedule:` removed, guga's crontab dispatches player details Sun 04:29 UTC and contracts daily 07:13 UTC, and `update_otc` also runs via `workflow_run` after each successful player details run on main. Separate `concurrency` groups per workflow. Deleted stale `otc_players.qs`, `historical_contracts.qs`, `historical_contracts.csv.gz` (2022) |
 | 4 | espnscrapeR-data `update_qbr` | 60 / 128 | `jthomasmock/espnscrapeR nflverse/nflverse-data nflverse/nflreadr` | **Done** (espnscrapeR-data#8, 2026-11-28): 84s (setup 17s). GitHub schedule (no external dispatch), 09:17 UTC, fires hours late. Write token this repo (`raw_qbr`) + nflverse-data (`espn_data`). FPI/winrate workflow removed (dispatch only, no runs, data stops 2022). Expected log errors: HTTP 404 for playoff season totals and HTTP 500 for playoff weeks 1–4 until the playoffs start. Deleted stale `qbr_*_level.qs` |
 | 4 | nfldata `release_games`, `release_trades` | 63 / 73 | `nflverse/nflverse-data nflverse/nflreadr` | **Done** (nfldata#50, 2026-11-28): runs 33–37s (setup 5–7s). Triggered by Lee's pushes of `data/games.rds` / `data/trades.csv` (no cron); releases queue via `concurrency`. Write token nflverse-data. Test dispatches found no changes, so **the first upload with the app token is Lee's next games push: check uploader in `schedules`**. Repo is 8.9 GB of history (current tree 11 MB): edit via `git clone --depth 1 --filter=blob:none --no-checkout` + `git sparse-checkout set --no-cone /.github/`; `setup` checks out depth 1 |
 | 4 | nflverse-data `run_archive`, `run_s3_archive` | 37–1116 per job | `nflverse/nflreadr ropensci/piggyback`, `install-local: true` | **Done** (nflverse-data#111, 2026-11-28): archive 26 jobs ≤ 90s (the 40 min runs were setup hangs, archive steps ≤ 84s), 746 assets by `nflverse-actions[bot]`. Token: `nflverse-data-archives` contents write only, also reads the public nflverse-data. S3: no app token (`github.token` downloads), `install-rclone`, 177s for 950 files; R2 can return a transient 5xx, rclone's retry handles it. `test.yaml` removed |
@@ -213,7 +217,10 @@ Setup / total seconds from the latest successful run before migration.
   `workflow_dispatch`. When a migration renames a workflow or changes its
   inputs, the crontab on guga's server needs updating (the user has access).
   GitHub's schedule on top of that only duplicates runs, hours late: comment
-  it out.
+  it out. rotc (on GitHub schedules all of 2026) measured how late: median
+  delay about 1 h in February, 9 h in November and December, up to 21 h,
+  while every run started within seconds of its trigger (the delay is
+  GitHub's scheduler, not runners). Moving the cron off `:00` didn't help.
 - A workflow file that isn't on the default branch yet can't be dispatched
   (`gh workflow run --ref <branch>` only works for registered workflows). To
   test a new or renamed workflow, add a temporary `push: branches: [<branch>]`
@@ -226,5 +233,5 @@ Setup / total seconds from the latest successful run before migration.
   stale; delete them during the migration (older seasons are unchanged).
 - `GITHUB_PAT` for `setup` must never be the upload token: `setup` installs
   unpinned GitHub code.
-- Org is on GitHub Free: 20 concurrent jobs org-wide. Shorter jobs and
-  offset crons (not `:00`) reduce schedule delays.
+- Org is on GitHub Free: 20 concurrent jobs org-wide, so keep jobs
+  short. Offset crons (not `:00`) didn't reduce rotc's schedule delays.
