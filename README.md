@@ -160,10 +160,12 @@ nflverse repo that uses `nflverse/actions/...`, rebuilt hourly by
 [`status-page.yaml`](.github/workflows/status-page.yaml) (dispatched by
 guga31bb's crontab, with a 3-hourly GitHub schedule as fallback):
 
-- **Recent runs**: the last 20 runs per workflow (pull requests excluded),
-  last run (and how it was started: dispatch by whom, GitHub schedule, push),
-  last success and median duration. Workflows that fail, are disabled, or
-  haven't run for much longer than usual ("quiet", at least 3 days) come first.
+- **Recent runs**: one line per workflow: the last 20 runs (pull requests
+  excluded), last run, who triggered it (GitHub schedule, or the person who
+  dispatched or pushed, by first name for the logins in `PEOPLE` in the
+  script) and median duration. "Needs attention first" puts workflows that
+  fail, are disabled, or haven't run for much longer than usual ("quiet", at
+  least 3 days) on top.
 - **Usage by action**: which repos and workflows use each action, at which
   ref. Refs other than `vN` are highlighted, and actions nobody uses show up
   as unused.
@@ -178,11 +180,16 @@ guga31bb's crontab, with a 3-hourly GitHub schedule as fallback):
 
 Rows are grouped by repo (order: `REPOS_FIRST`, the rest alphabetically,
 then `REPOS_LAST` in the script); switch to "Needs attention first" or filter with
-the search box (<kbd>/</kbd> focuses it, all words must match). Both end up in
-the URL, e.g. `?q=ftn&sort=attention`, so a filtered view can be shared.
+the search box (<kbd>/</kbd> focuses it, all words must match). Quiet workflows
+and those that never ran are hidden unless their checkbox next to the search box
+is ticked, or they also have a worse flag such as failing. All of it ends up in
+the URL, e.g. `?q=ftn&sort=attention&show=quiet,noruns`, so a view can be shared.
 
 Nothing to register: a workflow shows up once it references an action here.
-Private repos are skipped because the page is public.
+Private repos are skipped because the page is public. Workflows that use the
+actions but don't update data (package checks such as R-CMD-check) can be left
+out of the runs table with `WORKFLOWS_IGNORED` in the script; they still count
+under "Usage by action".
 
 Link previews (Slack, Discord, social media) use the Open Graph tags in the
 page head and the static 1200×630 card in
