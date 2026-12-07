@@ -191,6 +191,17 @@ actions but don't update data (package checks such as R-CMD-check) can be left
 out of the runs table with `WORKFLOWS_IGNORED` in the script; they still count
 under "Usage by action".
 
+**Discord alerts:** the build on main posts failing workflows (the
+`failing` flag only) to the nflverse Discord via the webhook in the
+`DISCORD_WEBHOOK_URL` secret: 🔴 when a workflow starts failing, 🔁 once a
+day while it keeps failing, ✅ once when it works again. Nobody gets pinged.
+Which failures were posted and when is kept under `alerts` in `data.json`,
+so each build compares with the deployed one. If that can't be read, the
+build skips the alerts, and the next one posts the current failures again as
+new. A failed build of the status page itself is posted by its `report` job
+(when the build before worked, then once a day). Pull requests and local
+runs never post.
+
 Link previews (Slack, Discord, social media) use the Open Graph tags in the
 page head and the static 1200×630 card in
 [`.github/status-page/social-card.png`](.github/status-page/social-card.png).

@@ -13,7 +13,8 @@ shows).
 Private repos are skipped on purpose: the page is public.
 
 Env: GH_TOKEN (contents and actions read on the org's repos), OUT_DIR
-(default _site), RUNS (runs per workflow, default 20).
+(default _site), RUNS (runs per workflow, default 20), DISCORD_WEBHOOK_URL
+(post failing workflows to Discord, see "alerts" below; unset: no posts).
 
 Local preview, see the README ("Status page"):
   python3 .github/scripts/status_page.py --from https://status.nflverse.com/data.json
@@ -339,6 +340,160 @@ def releases(workflows):
             "flags": flags,
         })
     return sorted(out, key=lambda x: x["newest_file"] or "", reverse=True)
+
+
+# --- alerts -----------------------------------------------------------------
+
+# Discord webhook (a channel's Integrations > Webhooks) for failing
+# workflows. Only the deploying build on main gets it: local runs and pull
+# requests send nothing.
+WEBHOOK = os.environ.get("DISCORD_WEBHOOK_URL")
+# A workflow that keeps failing is posted again after this long. A bit under
+# a day, since the hourly builds drift by a few minutes.
+REMIND_AFTER = timedelta(hours=23, minutes=30)
+GOOD = ("success", "skipped", "neutral")
+
+
+def previous_data():
+    """The deployed data.json, i.e. the last build's, or None."""
+    try:
+        url = f"{PAGE_URL}data.json?t={int(NOW.timestamp())}"
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            return json.load(resp)
+    except (urllib.error.URLError, ValueError, TimeoutError) as err:
+        warn(f"Can't read the deployed data.json, no alerts this time: {err}")
+        return None
+
+
+def failing_streak(w):
+    """Completed runs of the current failure streak, newest first (cancelled
+    runs don't break it, like in health())."""
+    streak = []
+    for r in w["runs"]:
+        if r["status"] != "completed" or r["conclusion"] == "cancelled":
+            continue
+        if r["conclusion"] in GOOD:
+            break
+        streak.append(r)
+    return streak
+
+
+def alert_line(w, icon):
+    streak = failing_streak(w)
+    last, first = streak[0], streak[-1]
+    repo = w["repo"].split("/")[1]
+    runs = f"{len(streak)}+ runs" if len(streak) == len(w["runs"]) else (
+        f"{len(streak)} run{'s' if len(streak) > 1 else ''}"
+    )
+    return (
+        f"{icon} **{repo}** · [{w['name']}](<{last['url']}>) failed "
+        f"<t:{int(ts(last['created_at']).timestamp())}:R> ({triggered_by(last)}) · "
+        f"failing since <t:{int(ts(first['created_at']).timestamp())}:R>, {runs}"
+    )
+
+
+def alerts(prev, workflows):
+    """Lines to post, and the alert state to keep in data.json: wf_key ->
+    when its failure was last posted. Posts a workflow when it starts
+    failing, every REMIND_AFTER while it keeps failing, and once when it
+    works again."""
+    before = prev.get("alerts") or {}
+    keep, new, again, fixed = {}, [], [], []
+    for w in workflows:
+        key = wf_key(w)
+        if key in WORKFLOWS_IGNORED:
+            continue
+        if "failing" not in w["flags"]:
+            if key in before:
+                fixed.append(w)
+            continue
+        last = ts(before.get(key))
+        if last and NOW - last < REMIND_AFTER:
+            keep[key] = before[key]
+        else:
+            (again if last else new).append(w)
+    lines = [alert_line(w, "🔴") for w in new]
+    lines += [alert_line(w, "🔁") for w in again]
+    lines += [
+        f"✅ **{w['repo'].split('/')[1]}** · [{w['name']}](<{w['url']}>) works again"
+        for w in fixed
+    ]
+    return lines, keep, new + again
+
+
+def post(lines):
+    """Post to the Discord webhook: no pings, no link previews, split to
+    stay under Discord's 2000 characters per message."""
+    footer = f"[Status page](<{PAGE_URL}?sort=attention>)"
+    chunks, cur = [], ""
+    for line in lines + [footer]:
+        if cur and len(cur) + len(line) > 1900:
+            chunks.append(cur)
+            cur = ""
+        cur += line + "\n"
+    chunks.append(cur)
+    for content in chunks:
+        body = {"content": content, "allowed_mentions": {"parse": []}, "flags": 4}
+        req = urllib.request.Request(
+            WEBHOOK,
+            data=json.dumps(body).encode(),
+            # Discord turns away urllib's default User-Agent
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": f"nflverse-status-page ({PAGE_URL})",
+            },
+        )
+        urllib.request.urlopen(req, timeout=30).close()
+
+
+def send_alerts(workflows):
+    """Post failing workflows, return the alert state for data.json. A post
+    that fails isn't recorded, so the next build tries again."""
+    prev = previous_data()
+    if prev is None:
+        return None
+    lines, keep, posted = alerts(prev, workflows)
+    if lines:
+        try:
+            post(lines)
+        except (urllib.error.URLError, TimeoutError) as err:
+            warn(f"Can't post to Discord: {err}")
+            return prev.get("alerts")
+        print(f"Posted {len(lines)} alert lines to Discord")
+    keep.update({wf_key(w): iso(NOW) for w in posted})
+    return keep
+
+
+def report_broken():
+    """For a failed build of the status page itself (job `report`): post when
+    the build before worked, and once a day while it stays broken."""
+    run_id = int(os.environ["GITHUB_RUN_ID"])
+    runs = [
+        r
+        for r in get(
+            f"repos/{SELF}/actions/workflows/status-page.yaml/runs?branch=main&per_page=100"
+        )["workflow_runs"]
+        if r["id"] != run_id
+        and r["event"] not in PR_EVENTS
+        and r["status"] == "completed"
+        and r["conclusion"] != "cancelled"
+    ]
+    if not runs:
+        return
+    prev = runs[0]
+    ok = next((r for r in runs if r["conclusion"] in GOOD), None)
+    if prev["conclusion"] in GOOD:
+        line = "🔴 **The status page build failed**"
+    elif ok:
+        # Days since the last good build: post when that number goes up
+        since, day = ts(ok["created_at"]), timedelta(days=1)
+        if (NOW - since) // day == (ts(prev["created_at"]) - since) // day:
+            return
+        line = f"🔁 **The status page build keeps failing**, since <t:{int(since.timestamp())}:R>"
+    else:
+        return
+    run_url = f"https://github.com/{SELF}/actions/runs/{run_id}"
+    post([f"{line} · [run](<{run_url}>)"])
 
 
 # --- page -------------------------------------------------------------------
@@ -949,7 +1104,15 @@ def main():
         metavar="DATA_JSON",
         help="render the page from an existing data.json (path or URL) without fetching",
     )
+    parser.add_argument(
+        "--report-broken",
+        action="store_true",
+        help="post to Discord that this build of the status page failed (job `report`)",
+    )
     args = parser.parse_args()
+    if args.report_broken:
+        report_broken()
+        return
     if args.source:
         if args.source.startswith("https://"):
             with urllib.request.urlopen(args.source, timeout=30) as resp:
@@ -971,6 +1134,8 @@ def main():
         "releases": releases(workflows),
         "warnings": warnings,
     }
+    if WEBHOOK:
+        data["alerts"] = send_alerts(workflows)
     write_site(data)
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
