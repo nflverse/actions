@@ -75,6 +75,10 @@ RELEASE_WORKFLOWS = {
 }
 # Release tags left off the page
 RELEASES_IGNORED = {"test"}
+# Workflows (repo/workflow file) left out of the runs table: they use
+# nflverse/actions but don't update data, such as package checks. They still
+# count in "Usage by action", since a change to an action affects them too.
+WORKFLOWS_IGNORED = {"nflverse-players/R-CMD-check.yaml"}
 SEASON = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)")
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -297,7 +301,7 @@ def usage(workflows):
 def releases(workflows):
     """Release tags of DATA_REPO, newest first, with the workflow that
     builds each. The timestamp files the uploads add don't count as data."""
-    by_key = {f"{w['repo'].split('/')[1]}/{w['file']}": w for w in workflows}
+    by_key = {wf_key(w): w for w in workflows}
     try:
         tags = list(paginate(f"repos/{DATA_REPO}/releases?per_page=100"))
     except urllib.error.HTTPError as e:
@@ -340,12 +344,18 @@ def releases(workflows):
 # --- page -------------------------------------------------------------------
 
 ORDER = {"failing": 0, "disabled": 1, "quiet": 2, "no runs": 3}
+# Flags whose workflows are hidden until a toolbar checkbox shows them:
+# flag -> (checkbox value, also the ?show= value; checkbox label). Only
+# when it's the workflow's worst flag: a quiet workflow that is failing
+# stays in sight.
+HIDDEN_FLAGS = {"quiet": ("quiet", "quiet"), "no runs": ("noruns", "without runs")}
 
 # Order of the repo groups: these first, in this order, then the rest
 # alphabetically, then REPOS_LAST.
 REPOS_FIRST = [
     "nflverse-pbp",
     "nflverse-pbp-internal",
+    "nflverse-games",
     "nflverse-pfr",
     "nflverse-ftn",
     "nflverse-rosters",
@@ -363,6 +373,11 @@ def repo_key(repo):
     if name in REPOS_LAST:
         return (2, REPOS_LAST.index(name), "")
     return (1, 0, name.lower())
+
+
+def wf_key(w):
+    """repo/workflow file, as in RELEASE_WORKFLOWS and WORKFLOWS_IGNORED."""
+    return f"{w['repo'].split('/')[1]}/{w['file']}"
 
 
 def e(s):
@@ -393,13 +408,38 @@ EVENTS = {
 }
 
 
+# GitHub logins shown by first name
+PEOPLE = {
+    "guga31bb": "Ben",
+    "mrcaseb": "Seb",
+    "tanho63": "Tan",
+    "john-b-edwards": "John",
+    "leesharpe": "Lee",
+}
+
+
+def person(login):
+    return PEOPLE.get(login, login)
+
+
 def trigger(r):
     """How a run was started: event, plus who for anything but the schedule
     (a schedule's actor is whoever last edited the cron, not a trigger)."""
     label = EVENTS.get(r["event"], r["event"].replace("_", " "))
     if r.get("actor") and r["event"] != "schedule":
-        label += f" by {r['actor']}"
+        label += f" by {person(r['actor'])}"
     return label
+
+
+def triggered_by(r):
+    """Who started a run, for the Triggered by column: the person for a
+    dispatch, plus the event for anything else, or GitHub's own schedule."""
+    if r["event"] == "schedule" or not r.get("actor"):
+        return EVENTS.get(r["event"], r["event"].replace("_", " "))
+    who = person(r["actor"])
+    if r["event"] == "workflow_dispatch":
+        return who
+    return f"{who} · {EVENTS.get(r['event'], r['event'].replace('_', ' '))}"
 
 
 def run_cell(r):
@@ -421,6 +461,8 @@ def rank(w):
 
 def search_text(w):
     parts = [w["repo"], w["name"], w["file"], *w["flags"]]
+    if w["runs"]:
+        parts.append(triggered_by(w["runs"][0]))
     parts += sorted({u["action"] for u in w["uses"]})
     return " ".join(parts).lower()
 
@@ -435,11 +477,19 @@ def group_row(repo, wfs):
         for f, n in sorted(counts.items(), key=lambda x: ORDER[x[0]])
     )
     n = len(wfs)
+    # The JS redoes the count and flags for the workflows the checkboxes show
     return (
         f'<tr class="group" data-repo="{e(repo)}"><td colspan="6">'
-        f'<a href="https://github.com/{e(repo)}">{e(repo.split("/")[1])}</a>'
-        f' <span class="muted">{n} workflow{"s" * (n != 1)}</span> {flags}</td></tr>'
+        f'{e(repo.split("/")[1])}'
+        f' <span class="muted gcount">{n} workflow{"s" * (n != 1)}</span>'
+        f' <span class="gflags">{flags}</span></td></tr>'
     )
+
+
+def hidden_as(w):
+    """The checkbox that shows this workflow, if its worst flag hides it."""
+    worst = min(w["flags"], key=ORDER.get, default=None)
+    return HIDDEN_FLAGS[worst][0] if worst in HIDDEN_FLAGS else None
 
 
 def workflow_row(w):
@@ -447,15 +497,18 @@ def workflow_row(w):
     pad = '<span class="run empty"></span>' * (RUNS - len(w["runs"][:RUNS]))
     flags = "".join(f'<span class="flag {e(f.replace(" ", "-"))}">{e(f)}</span>' for f in w["flags"])
     last = w["runs"][0]["created_at"] if w["runs"] else None
-    via = f'<div class="sub muted">{e(trigger(w["runs"][0]))}</div>' if w["runs"] else ""
-    actions = ", ".join(sorted({u["action"] for u in w["uses"]}))
-    return f"""<tr class="wfrow" data-repo="{e(w['repo'])}" data-rank="{rank(w)}" data-search="{e(search_text(w))}">
-<td class="wf"><a href="{e(w['url'])}">{e(w['name'])}</a>
-<div class="sub"><a href="https://github.com/{e(w['repo'])}">{e(w['repo'].split('/')[1])}</a> · {e(w['file'])}</div>
-<div class="sub muted">{e(actions)}</div></td>
+    by = (
+        f'<span title="{e(trigger(w["runs"][0]))}">{e(triggered_by(w["runs"][0]))}</span>'
+        if w["runs"]
+        else '<span class="muted">–</span>'
+    )
+    hide = hidden_as(w)
+    hide = f' data-hide="{hide}"' if hide else ""
+    return f"""<tr class="wfrow" data-repo="{e(w['repo'])}" data-rank="{rank(w)}" data-search="{e(search_text(w))}" data-flags="{e(",".join(w["flags"]))}"{hide}>
+<td class="wf"><a href="{e(w['url'])}" title="{e(w['repo'].split('/')[1])}/{e(w['file'])}">{e(w['name'])}</a></td>
 <td class="runs"><div class="strip">{pad}{runs}</div></td>
-<td>{time_tag(last)}{via}</td>
-<td>{time_tag(w['last_success'])}</td>
+<td>{time_tag(last)}</td>
+<td>{by}</td>
 <td class="num">{fmt_s(w['median_duration_s'])}</td>
 <td>{flags}</td>
 </tr>"""
@@ -467,7 +520,7 @@ def code_spans(text):
 
 
 def release_rows(rels, workflows):
-    by_key = {f"{w['repo'].split('/')[1]}/{w['file']}": w for w in workflows}
+    by_key = {wf_key(w): w for w in workflows}
     rows = []
     for r in sorted(rels, key=lambda x: x["newest_file"] or "", reverse=True):
         w = by_key.get(r["workflow"])
@@ -580,6 +633,7 @@ border-bottom:0;box-shadow:inset 0 -1px 0 var(--line)}
 td{white-space:nowrap}td.wf,th:first-child{white-space:normal;min-width:220px;width:30%}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .strip{display:flex;gap:2px}
+tr.wfrow td{vertical-align:middle;padding-top:6px;padding-bottom:6px}
 .run{display:block;width:10px;height:22px;border-radius:2px;background:var(--cancel)}
 .run.success{background:var(--ok)}.run.failure,.run.timed_out,.run.startup_failure{background:var(--fail)}
 .run.running{background:var(--run)}.run.empty{background:var(--empty)}
@@ -595,10 +649,12 @@ ul{margin:6px 0 0;padding-left:18px}summary{cursor:pointer;color:var(--link)}
 footer{margin-top:32px;font-size:12px;color:var(--muted)}
 .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0 4px;
 position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}
-.toolbar input,.toolbar select{font:inherit;color:var(--fg);background:var(--bg);
+.toolbar input[type=search],.toolbar select{font:inherit;color:var(--fg);background:var(--bg);
 border:1px solid var(--control);border-radius:6px;padding:5px 10px}
-.toolbar input{flex:1;min-width:220px;max-width:420px}
-.toolbar input:focus,.toolbar select:focus{outline:2px solid var(--link);outline-offset:-1px}
+.toolbar input[type=search]{flex:1;min-width:220px;max-width:420px}
+.toolbar input[type=search]:focus,.toolbar select:focus{outline:2px solid var(--link);outline-offset:-1px}
+.toolbar label{display:inline-flex;align-items:center;gap:4px}
+.toolbar input[type=checkbox]{margin:0;accent-color:var(--link)}
 .toolbar .count{font-size:12px;color:var(--muted)}
 kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:4px;padding:0 4px}
 tr.group td{background:var(--head);font-weight:600;padding:6px 10px}
@@ -624,7 +680,7 @@ m.dataset.media??=m.media;m.media=t?'all':m.dataset.media;
 if(t)m.content=t==='dark'?'#0d1117':'#ffffff';else m.content=m.dataset.media.includes('dark')?'#0d1117':'#ffffff'}}
 """
 
-JS = THEME_COLOR + r"""
+JS = THEME_COLOR + f"const ORDER={json.dumps(ORDER)};" + r"""
 // Theme switch: auto (system), light, dark. Remembered in localStorage.
 for(const b of document.querySelectorAll('.theme button')){
   const cur=document.documentElement.dataset.theme||'auto';
@@ -648,8 +704,9 @@ t.title=d.toLocaleString();t.textContent=rel(d)}
 const toolbar=document.querySelector('.toolbar');
 new ResizeObserver(()=>document.documentElement.style.setProperty('--sticky-top',toolbar.offsetHeight+'px')).observe(toolbar);
 
-// Search and sort. State lives in the URL (?q=...&sort=attention), so a
-// filtered view can be shared as a link.
+// Search, sort and the checkboxes that show quiet workflows and those
+// without runs. State lives in the URL (?q=...&sort=attention&show=quiet),
+// so a filtered view can be shared as a link.
 const q=document.getElementById('q'),sort=document.getElementById('sort');
 const body=document.getElementById('wfbody'),table=body.closest('table');
 const groups=[...body.querySelectorAll('tr.group')],rows=[...body.querySelectorAll('tr.wfrow')];
@@ -657,14 +714,29 @@ const uses=[...document.querySelectorAll('tr.userow')];
 const rels=[...document.querySelectorAll('tr.relrow')],relnone=document.getElementById('relnone');
 const grouped=[...body.children],count=document.getElementById('count');
 const none=document.getElementById('none'),usenone=document.getElementById('usenone');
+const toggles=[...document.querySelectorAll('.toolbar input[type=checkbox]')];
+const tWorkflows=document.getElementById('t-workflows'),tRepos=document.getElementById('t-repos');
 const params=new URLSearchParams(location.search);
 q.value=params.get('q')||'';sort.value=params.get('sort')==='attention'?'attention':'repo';
+const showParam=(params.get('show')||'').split(',');
+for(const t of toggles)t.checked=showParam.includes(t.value);
+const plural=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
+function groupFlags(kept){const c={};for(const r of kept)for(const f of r.dataset.flags.split(',').filter(Boolean))c[f]=(c[f]||0)+1;
+  return Object.entries(c).sort((a,b)=>ORDER[a[0]]-ORDER[b[0]]).map(([f,n])=>{const s=document.createElement('span');
+  s.className='flag '+f.replace(/ /g,'-');s.textContent=`${n} ${f}`;return s})}
 function apply(){
   const terms=q.value.toLowerCase().split(/\s+/).filter(Boolean);
   const hit=el=>terms.every(t=>el.dataset.search.includes(t));
   let shown=0;
-  for(const r of rows){const ok=hit(r);r.hidden=!ok;shown+=ok}
-  for(const g of groups)g.hidden=!rows.some(r=>r.dataset.repo===g.dataset.repo&&!r.hidden);
+  const shownFlags=new Set(toggles.filter(t=>t.checked).map(t=>t.value));
+  // Rows the checkboxes keep: the counts follow them, the search doesn't
+  const kept=rows.filter(r=>!r.dataset.hide||shownFlags.has(r.dataset.hide));
+  for(const r of rows){const ok=kept.includes(r)&&hit(r);r.hidden=!ok;shown+=ok}
+  for(const g of groups){const mine=kept.filter(r=>r.dataset.repo===g.dataset.repo);
+    g.querySelector('.gcount').textContent=plural(mine.length,'workflow');
+    g.querySelector('.gflags').replaceChildren(...groupFlags(mine));
+    g.hidden=!mine.some(r=>!r.hidden)}
+  tWorkflows.textContent=kept.length;tRepos.textContent=new Set(kept.map(r=>r.dataset.repo)).size;
   let ushown=0;for(const u of uses){const ok=hit(u);u.hidden=!ok;ushown+=ok}
   if(rels.length){let rshown=0;for(const r of rels){const ok=hit(r);r.hidden=!ok;rshown+=ok}relnone.hidden=rshown>0}
   none.hidden=shown>0;usenone.hidden=ushown>0;
@@ -673,11 +745,11 @@ function apply(){
   const order=attention?[...rows].sort((a,b)=>a.dataset.rank-b.dataset.rank):grouped;
   for(const el of order)body.appendChild(el);
   body.appendChild(none);
-  count.textContent=terms.length?`${shown} of ${rows.length} workflows`:'';
-  const p=new URLSearchParams();if(q.value)p.set('q',q.value);if(attention)p.set('sort','attention');
-  history.replaceState(null,'',p.toString()?'?'+p:location.pathname);
+  count.textContent=terms.length?`${shown} of ${kept.length} workflows`:'';
+  const p=new URLSearchParams();if(q.value)p.set('q',q.value);if(attention)p.set('sort','attention');if(shownFlags.size)p.set('show',[...shownFlags].join(','));
+  const qs=p.toString().replace(/%2C/g,',');history.replaceState(null,'',qs?'?'+qs:location.pathname);
 }
-q.addEventListener('input',apply);sort.addEventListener('change',apply);
+q.addEventListener('input',apply);sort.addEventListener('change',apply);for(const t of toggles)t.addEventListener('change',apply);
 addEventListener('keydown',ev=>{
   if(ev.key==='/'&&document.activeElement!==q){ev.preventDefault();q.focus()}
   else if(ev.key==='Escape'&&document.activeElement===q){q.value='';apply()}
@@ -687,23 +759,35 @@ apply();
 
 
 def page(data):
-    wfs = sorted(data["workflows"], key=lambda w: (repo_key(w["repo"]), w["file"]))
+    wfs = sorted(
+        (w for w in data["workflows"] if wf_key(w) not in WORKFLOWS_IGNORED),
+        key=lambda w: (repo_key(w["repo"]), w["file"]),
+    )
     count = lambda f: sum(f in w["flags"] for w in wfs)
+    # The JS counts workflows and repos again for what the checkboxes show
     tiles = [
-        ("", len(wfs), "workflows"),
-        ("", len({w["repo"] for w in wfs}), "repos"),
+        ("", len(wfs), "workflows", "t-workflows"),
+        ("", len({w["repo"] for w in wfs}), "repos", "t-repos"),
         ("bad" if count("failing") else "", count("failing"), "failing"),
         ("warn" if count("disabled") else "", count("disabled"), "disabled"),
         ("warn" if count("quiet") else "", count("quiet"), "quiet"),
     ]
     rels = data.get("releases", [])
     tiles_html = "".join(
-        f'<div class="tile {c}"><b>{n}</b><span>{e(l)}</span></div>' for c, n, l in tiles
+        f'<div class="tile {c}"><b' + (f' id="{i[0]}"' if i else "")
+        + f">{n}</b><span>{e(l)}</span></div>"
+        for c, n, l, *i in tiles
     )
     warn_html = ""
     if data["warnings"]:
         items = "".join(f"<li>{e(w)}</li>" for w in data["warnings"])
         warn_html = f'<h2>Problems building this page</h2><ul class="muted">{items}</ul>'
+    hidden = [hidden_as(w) for w in wfs]
+    toggles_html = "".join(
+        f'<label class="sub"><input type="checkbox" value="{v}"> Show {hidden.count(v)} {e(label)}</label>'
+        for v, label in HIDDEN_FLAGS.values()
+        if v in hidden
+    )
     rows = []
     for repo in dict.fromkeys(w["repo"] for w in wfs):
         mine = [w for w in wfs if w["repo"] == repo]
@@ -751,6 +835,7 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <label class="sub">Order <select id="sort" aria-label="Order">
 <option value="repo">Grouped by repo</option>
 <option value="attention">Needs attention first</option></select></label>
+{toggles_html}
 <span class="count" id="count" aria-live="polite"></span>
 <span class="sub">Press <kbd>/</kbd> to search</span>
 </div>
@@ -763,7 +848,7 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <span>Last {RUNS} runs, newest on the right, pull requests excluded.
 <a href="#how-to-read">How to read this</a></span></div>
 <div class="scroll"><table>
-<thead><tr><th>Workflow</th><th>Runs</th><th>Last run</th><th>Last success</th>
+<thead><tr><th>Workflow</th><th>Runs</th><th>Last run</th><th>Triggered by</th>
 <th class="num">Median time</th><th></th></tr></thead>
 <tbody id="wfbody">
 {rows}
@@ -803,15 +888,19 @@ The page is rebuilt every hour from the GitHub API.</p>
 <dd>The workflow is switched off in GitHub (by hand, or after 60 days without repo activity), so nothing runs.</dd>
 <dt><span class="flag quiet">quiet</span></dt>
 <dd>No run for at least 3 days and at least 3 times its usual gap between runs.
-Workflows that pause in the off-season show up here too, so it's a hint, not an error.</dd>
+Workflows that pause in the off-season show up here too, so it's a hint, not an error.
+These are hidden unless you tick <i>Show … quiet</i> next to the filter, or they
+also have a worse flag.</dd>
 <dt><span class="flag no-runs">no runs</span></dt>
-<dd>The workflow has never run, apart from pull requests.</dd>
+<dd>The workflow has never run, apart from pull requests. These are hidden unless
+you tick <i>Show … without runs</i> next to the filter.</dd>
 </dl>
 <p><b>Runs</b>: the last {RUNS} runs, newest on the right, pull requests excluded;
 hover or focus one for its result, trigger, time and duration, click it to open the run.
-<b>Last run</b>: when it started and how: <i>dispatch by …</i> (started with the API or the
-Run button, such as a cron job outside GitHub), <i>GitHub schedule</i> (the workflow's own
-<code>cron</code>), push, and so on.
+<b>Last run</b>: when it started. <b>Triggered by</b>: who started it with the API or the
+Run button (such as a cron job outside GitHub), with the event if it wasn't a dispatch
+(push, ...), or <i>GitHub schedule</i> (the workflow's own <code>cron</code>).
+Hover a workflow's name for its file.
 <b>Median time</b>: how long the successful runs among them took.</p>
 <p><b>Data releases</b>: <b>Newest file</b> is the tag's last upload (the timestamp
 files don't count). Workflows upload only when something changed, so an old date next
