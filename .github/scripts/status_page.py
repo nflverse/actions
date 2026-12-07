@@ -408,13 +408,38 @@ EVENTS = {
 }
 
 
+# GitHub logins shown by first name
+PEOPLE = {
+    "guga31bb": "Ben",
+    "mrcaseb": "Seb",
+    "tanho63": "Tan",
+    "john-b-edwards": "John",
+    "leesharpe": "Lee",
+}
+
+
+def person(login):
+    return PEOPLE.get(login, login)
+
+
 def trigger(r):
     """How a run was started: event, plus who for anything but the schedule
     (a schedule's actor is whoever last edited the cron, not a trigger)."""
     label = EVENTS.get(r["event"], r["event"].replace("_", " "))
     if r.get("actor") and r["event"] != "schedule":
-        label += f" by {r['actor']}"
+        label += f" by {person(r['actor'])}"
     return label
+
+
+def triggered_by(r):
+    """Who started a run, for the Triggered by column: the person for a
+    dispatch, plus the event for anything else, or GitHub's own schedule."""
+    if r["event"] == "schedule" or not r.get("actor"):
+        return EVENTS.get(r["event"], r["event"].replace("_", " "))
+    who = person(r["actor"])
+    if r["event"] == "workflow_dispatch":
+        return who
+    return f"{who} · {EVENTS.get(r['event'], r['event'].replace('_', ' '))}"
 
 
 def run_cell(r):
@@ -436,6 +461,8 @@ def rank(w):
 
 def search_text(w):
     parts = [w["repo"], w["name"], w["file"], *w["flags"]]
+    if w["runs"]:
+        parts.append(triggered_by(w["runs"][0]))
     parts += sorted({u["action"] for u in w["uses"]})
     return " ".join(parts).lower()
 
@@ -453,7 +480,7 @@ def group_row(repo, wfs):
     # The JS redoes the count and flags for the workflows the checkboxes show
     return (
         f'<tr class="group" data-repo="{e(repo)}"><td colspan="6">'
-        f'<a href="https://github.com/{e(repo)}">{e(repo.split("/")[1])}</a>'
+        f'{e(repo.split("/")[1])}'
         f' <span class="muted gcount">{n} workflow{"s" * (n != 1)}</span>'
         f' <span class="gflags">{flags}</span></td></tr>'
     )
@@ -470,17 +497,18 @@ def workflow_row(w):
     pad = '<span class="run empty"></span>' * (RUNS - len(w["runs"][:RUNS]))
     flags = "".join(f'<span class="flag {e(f.replace(" ", "-"))}">{e(f)}</span>' for f in w["flags"])
     last = w["runs"][0]["created_at"] if w["runs"] else None
-    via = f'<div class="sub muted">{e(trigger(w["runs"][0]))}</div>' if w["runs"] else ""
-    actions = ", ".join(sorted({u["action"] for u in w["uses"]}))
+    by = (
+        f'<span title="{e(trigger(w["runs"][0]))}">{e(triggered_by(w["runs"][0]))}</span>'
+        if w["runs"]
+        else '<span class="muted">–</span>'
+    )
     hide = hidden_as(w)
     hide = f' data-hide="{hide}"' if hide else ""
     return f"""<tr class="wfrow" data-repo="{e(w['repo'])}" data-rank="{rank(w)}" data-search="{e(search_text(w))}" data-flags="{e(",".join(w["flags"]))}"{hide}>
-<td class="wf"><a href="{e(w['url'])}">{e(w['name'])}</a>
-<div class="sub"><a href="https://github.com/{e(w['repo'])}">{e(w['repo'].split('/')[1])}</a> · {e(w['file'])}</div>
-<div class="sub muted">{e(actions)}</div></td>
+<td class="wf"><a href="{e(w['url'])}" title="{e(w['repo'].split('/')[1])}/{e(w['file'])}">{e(w['name'])}</a></td>
 <td class="runs"><div class="strip">{pad}{runs}</div></td>
-<td>{time_tag(last)}{via}</td>
-<td>{time_tag(w['last_success'])}</td>
+<td>{time_tag(last)}</td>
+<td>{by}</td>
 <td class="num">{fmt_s(w['median_duration_s'])}</td>
 <td>{flags}</td>
 </tr>"""
@@ -605,6 +633,7 @@ border-bottom:0;box-shadow:inset 0 -1px 0 var(--line)}
 td{white-space:nowrap}td.wf,th:first-child{white-space:normal;min-width:220px;width:30%}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .strip{display:flex;gap:2px}
+tr.wfrow td{vertical-align:middle;padding-top:6px;padding-bottom:6px}
 .run{display:block;width:10px;height:22px;border-radius:2px;background:var(--cancel)}
 .run.success{background:var(--ok)}.run.failure,.run.timed_out,.run.startup_failure{background:var(--fail)}
 .run.running{background:var(--run)}.run.empty{background:var(--empty)}
@@ -819,7 +848,7 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <span>Last {RUNS} runs, newest on the right, pull requests excluded.
 <a href="#how-to-read">How to read this</a></span></div>
 <div class="scroll"><table>
-<thead><tr><th>Workflow</th><th>Runs</th><th>Last run</th><th>Last success</th>
+<thead><tr><th>Workflow</th><th>Runs</th><th>Last run</th><th>Triggered by</th>
 <th class="num">Median time</th><th></th></tr></thead>
 <tbody id="wfbody">
 {rows}
@@ -868,9 +897,10 @@ you tick <i>Show … without runs</i> next to the filter.</dd>
 </dl>
 <p><b>Runs</b>: the last {RUNS} runs, newest on the right, pull requests excluded;
 hover or focus one for its result, trigger, time and duration, click it to open the run.
-<b>Last run</b>: when it started and how: <i>dispatch by …</i> (started with the API or the
-Run button, such as a cron job outside GitHub), <i>GitHub schedule</i> (the workflow's own
-<code>cron</code>), push, and so on.
+<b>Last run</b>: when it started. <b>Triggered by</b>: who started it with the API or the
+Run button (such as a cron job outside GitHub), with the event if it wasn't a dispatch
+(push, ...), or <i>GitHub schedule</i> (the workflow's own <code>cron</code>).
+Hover a workflow's name for its file.
 <b>Median time</b>: how long the successful runs among them took.</p>
 <p><b>Data releases</b>: <b>Newest file</b> is the tag's last upload (the timestamp
 files don't count). Workflows upload only when something changed, so an old date next
