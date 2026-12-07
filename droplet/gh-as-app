@@ -14,6 +14,8 @@
 #                           (default ~/.config/nflverse-app/private-key.pem)
 #   NFLVERSE_APP_CLIENT_ID  client ID of the app (default below)
 #   NFLVERSE_APP_INSTALL_ID installation ID in the nflverse org (default below)
+#   NFLVERSE_GH             gh binary (default: gh on PATH, else the gh next to
+#                           this script, for cron's minimal PATH)
 
 set -euo pipefail
 
@@ -21,10 +23,12 @@ key=${NFLVERSE_APP_KEY:-$HOME/.config/nflverse-app/private-key.pem}
 client_id=${NFLVERSE_APP_CLIENT_ID:-Iv23liTrm2qOhUAOKljt}
 install_id=${NFLVERSE_APP_INSTALL_ID:-186618611}
 api=https://api.github.com
+gh_bin=${NFLVERSE_GH:-$(command -v gh || echo "$(dirname "$0")/gh")}
 
 die() { echo "gh-as-app: $*" >&2; exit 1; }
 
 [ -r "$key" ] || die "cannot read private key $key"
+[ -x "$gh_bin" ] || die "gh not found, set NFLVERSE_GH"
 
 # The token is limited to the one repository the command names
 repo=""
@@ -66,4 +70,4 @@ revoke() {
 trap revoke EXIT
 
 # GH_TOKEN overrides any gh login on the machine for this command only
-GH_TOKEN=$token GH_HOST=github.com gh "$@"
+GH_TOKEN=$token GH_HOST=github.com "$gh_bin" "$@"
