@@ -344,6 +344,11 @@ def releases(workflows):
 # --- page -------------------------------------------------------------------
 
 ORDER = {"failing": 0, "disabled": 1, "quiet": 2, "no runs": 3}
+# Flags whose workflows are hidden until a toolbar checkbox shows them:
+# flag -> (checkbox value, also the ?show= value; checkbox label). Only
+# when it's the workflow's worst flag: a quiet workflow that is failing
+# stays in sight.
+HIDDEN_FLAGS = {"quiet": ("quiet", "quiet"), "no runs": ("noruns", "without runs")}
 
 # Order of the repo groups: these first, in this order, then the rest
 # alphabetically, then REPOS_LAST.
@@ -445,11 +450,19 @@ def group_row(repo, wfs):
         for f, n in sorted(counts.items(), key=lambda x: ORDER[x[0]])
     )
     n = len(wfs)
+    # The JS redoes the count and flags for the workflows the checkboxes show
     return (
         f'<tr class="group" data-repo="{e(repo)}"><td colspan="6">'
         f'<a href="https://github.com/{e(repo)}">{e(repo.split("/")[1])}</a>'
-        f' <span class="muted">{n} workflow{"s" * (n != 1)}</span> {flags}</td></tr>'
+        f' <span class="muted gcount">{n} workflow{"s" * (n != 1)}</span>'
+        f' <span class="gflags">{flags}</span></td></tr>'
     )
+
+
+def hidden_as(w):
+    """The checkbox that shows this workflow, if its worst flag hides it."""
+    worst = min(w["flags"], key=ORDER.get, default=None)
+    return HIDDEN_FLAGS[worst][0] if worst in HIDDEN_FLAGS else None
 
 
 def workflow_row(w):
@@ -459,7 +472,9 @@ def workflow_row(w):
     last = w["runs"][0]["created_at"] if w["runs"] else None
     via = f'<div class="sub muted">{e(trigger(w["runs"][0]))}</div>' if w["runs"] else ""
     actions = ", ".join(sorted({u["action"] for u in w["uses"]}))
-    return f"""<tr class="wfrow" data-repo="{e(w['repo'])}" data-rank="{rank(w)}" data-search="{e(search_text(w))}">
+    hide = hidden_as(w)
+    hide = f' data-hide="{hide}"' if hide else ""
+    return f"""<tr class="wfrow" data-repo="{e(w['repo'])}" data-rank="{rank(w)}" data-search="{e(search_text(w))}" data-flags="{e(",".join(w["flags"]))}"{hide}>
 <td class="wf"><a href="{e(w['url'])}">{e(w['name'])}</a>
 <div class="sub"><a href="https://github.com/{e(w['repo'])}">{e(w['repo'].split('/')[1])}</a> · {e(w['file'])}</div>
 <div class="sub muted">{e(actions)}</div></td>
@@ -605,10 +620,12 @@ ul{margin:6px 0 0;padding-left:18px}summary{cursor:pointer;color:var(--link)}
 footer{margin-top:32px;font-size:12px;color:var(--muted)}
 .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0 4px;
 position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}
-.toolbar input,.toolbar select{font:inherit;color:var(--fg);background:var(--bg);
+.toolbar input[type=search],.toolbar select{font:inherit;color:var(--fg);background:var(--bg);
 border:1px solid var(--control);border-radius:6px;padding:5px 10px}
-.toolbar input{flex:1;min-width:220px;max-width:420px}
-.toolbar input:focus,.toolbar select:focus{outline:2px solid var(--link);outline-offset:-1px}
+.toolbar input[type=search]{flex:1;min-width:220px;max-width:420px}
+.toolbar input[type=search]:focus,.toolbar select:focus{outline:2px solid var(--link);outline-offset:-1px}
+.toolbar label{display:inline-flex;align-items:center;gap:4px}
+.toolbar input[type=checkbox]{margin:0;accent-color:var(--link)}
 .toolbar .count{font-size:12px;color:var(--muted)}
 kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:4px;padding:0 4px}
 tr.group td{background:var(--head);font-weight:600;padding:6px 10px}
@@ -634,7 +651,7 @@ m.dataset.media??=m.media;m.media=t?'all':m.dataset.media;
 if(t)m.content=t==='dark'?'#0d1117':'#ffffff';else m.content=m.dataset.media.includes('dark')?'#0d1117':'#ffffff'}}
 """
 
-JS = THEME_COLOR + r"""
+JS = THEME_COLOR + f"const ORDER={json.dumps(ORDER)};" + r"""
 // Theme switch: auto (system), light, dark. Remembered in localStorage.
 for(const b of document.querySelectorAll('.theme button')){
   const cur=document.documentElement.dataset.theme||'auto';
@@ -658,8 +675,9 @@ t.title=d.toLocaleString();t.textContent=rel(d)}
 const toolbar=document.querySelector('.toolbar');
 new ResizeObserver(()=>document.documentElement.style.setProperty('--sticky-top',toolbar.offsetHeight+'px')).observe(toolbar);
 
-// Search and sort. State lives in the URL (?q=...&sort=attention), so a
-// filtered view can be shared as a link.
+// Search, sort and the checkboxes that show quiet workflows and those
+// without runs. State lives in the URL (?q=...&sort=attention&show=quiet),
+// so a filtered view can be shared as a link.
 const q=document.getElementById('q'),sort=document.getElementById('sort');
 const body=document.getElementById('wfbody'),table=body.closest('table');
 const groups=[...body.querySelectorAll('tr.group')],rows=[...body.querySelectorAll('tr.wfrow')];
@@ -667,14 +685,29 @@ const uses=[...document.querySelectorAll('tr.userow')];
 const rels=[...document.querySelectorAll('tr.relrow')],relnone=document.getElementById('relnone');
 const grouped=[...body.children],count=document.getElementById('count');
 const none=document.getElementById('none'),usenone=document.getElementById('usenone');
+const toggles=[...document.querySelectorAll('.toolbar input[type=checkbox]')];
+const tWorkflows=document.getElementById('t-workflows'),tRepos=document.getElementById('t-repos');
 const params=new URLSearchParams(location.search);
 q.value=params.get('q')||'';sort.value=params.get('sort')==='attention'?'attention':'repo';
+const showParam=(params.get('show')||'').split(',');
+for(const t of toggles)t.checked=showParam.includes(t.value);
+const plural=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
+function groupFlags(kept){const c={};for(const r of kept)for(const f of r.dataset.flags.split(',').filter(Boolean))c[f]=(c[f]||0)+1;
+  return Object.entries(c).sort((a,b)=>ORDER[a[0]]-ORDER[b[0]]).map(([f,n])=>{const s=document.createElement('span');
+  s.className='flag '+f.replace(/ /g,'-');s.textContent=`${n} ${f}`;return s})}
 function apply(){
   const terms=q.value.toLowerCase().split(/\s+/).filter(Boolean);
   const hit=el=>terms.every(t=>el.dataset.search.includes(t));
   let shown=0;
-  for(const r of rows){const ok=hit(r);r.hidden=!ok;shown+=ok}
-  for(const g of groups)g.hidden=!rows.some(r=>r.dataset.repo===g.dataset.repo&&!r.hidden);
+  const shownFlags=new Set(toggles.filter(t=>t.checked).map(t=>t.value));
+  // Rows the checkboxes keep: the counts follow them, the search doesn't
+  const kept=rows.filter(r=>!r.dataset.hide||shownFlags.has(r.dataset.hide));
+  for(const r of rows){const ok=kept.includes(r)&&hit(r);r.hidden=!ok;shown+=ok}
+  for(const g of groups){const mine=kept.filter(r=>r.dataset.repo===g.dataset.repo);
+    g.querySelector('.gcount').textContent=plural(mine.length,'workflow');
+    g.querySelector('.gflags').replaceChildren(...groupFlags(mine));
+    g.hidden=!mine.some(r=>!r.hidden)}
+  tWorkflows.textContent=kept.length;tRepos.textContent=new Set(kept.map(r=>r.dataset.repo)).size;
   let ushown=0;for(const u of uses){const ok=hit(u);u.hidden=!ok;ushown+=ok}
   if(rels.length){let rshown=0;for(const r of rels){const ok=hit(r);r.hidden=!ok;rshown+=ok}relnone.hidden=rshown>0}
   none.hidden=shown>0;usenone.hidden=ushown>0;
@@ -683,11 +716,11 @@ function apply(){
   const order=attention?[...rows].sort((a,b)=>a.dataset.rank-b.dataset.rank):grouped;
   for(const el of order)body.appendChild(el);
   body.appendChild(none);
-  count.textContent=terms.length?`${shown} of ${rows.length} workflows`:'';
-  const p=new URLSearchParams();if(q.value)p.set('q',q.value);if(attention)p.set('sort','attention');
-  history.replaceState(null,'',p.toString()?'?'+p:location.pathname);
+  count.textContent=terms.length?`${shown} of ${kept.length} workflows`:'';
+  const p=new URLSearchParams();if(q.value)p.set('q',q.value);if(attention)p.set('sort','attention');if(shownFlags.size)p.set('show',[...shownFlags].join(','));
+  const qs=p.toString().replace(/%2C/g,',');history.replaceState(null,'',qs?'?'+qs:location.pathname);
 }
-q.addEventListener('input',apply);sort.addEventListener('change',apply);
+q.addEventListener('input',apply);sort.addEventListener('change',apply);for(const t of toggles)t.addEventListener('change',apply);
 addEventListener('keydown',ev=>{
   if(ev.key==='/'&&document.activeElement!==q){ev.preventDefault();q.focus()}
   else if(ev.key==='Escape'&&document.activeElement===q){q.value='';apply()}
@@ -702,21 +735,30 @@ def page(data):
         key=lambda w: (repo_key(w["repo"]), w["file"]),
     )
     count = lambda f: sum(f in w["flags"] for w in wfs)
+    # The JS counts workflows and repos again for what the checkboxes show
     tiles = [
-        ("", len(wfs), "workflows"),
-        ("", len({w["repo"] for w in wfs}), "repos"),
+        ("", len(wfs), "workflows", "t-workflows"),
+        ("", len({w["repo"] for w in wfs}), "repos", "t-repos"),
         ("bad" if count("failing") else "", count("failing"), "failing"),
         ("warn" if count("disabled") else "", count("disabled"), "disabled"),
         ("warn" if count("quiet") else "", count("quiet"), "quiet"),
     ]
     rels = data.get("releases", [])
     tiles_html = "".join(
-        f'<div class="tile {c}"><b>{n}</b><span>{e(l)}</span></div>' for c, n, l in tiles
+        f'<div class="tile {c}"><b' + (f' id="{i[0]}"' if i else "")
+        + f">{n}</b><span>{e(l)}</span></div>"
+        for c, n, l, *i in tiles
     )
     warn_html = ""
     if data["warnings"]:
         items = "".join(f"<li>{e(w)}</li>" for w in data["warnings"])
         warn_html = f'<h2>Problems building this page</h2><ul class="muted">{items}</ul>'
+    hidden = [hidden_as(w) for w in wfs]
+    toggles_html = "".join(
+        f'<label class="sub"><input type="checkbox" value="{v}"> Show {hidden.count(v)} {e(label)}</label>'
+        for v, label in HIDDEN_FLAGS.values()
+        if v in hidden
+    )
     rows = []
     for repo in dict.fromkeys(w["repo"] for w in wfs):
         mine = [w for w in wfs if w["repo"] == repo]
@@ -764,6 +806,7 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <label class="sub">Order <select id="sort" aria-label="Order">
 <option value="repo">Grouped by repo</option>
 <option value="attention">Needs attention first</option></select></label>
+{toggles_html}
 <span class="count" id="count" aria-live="polite"></span>
 <span class="sub">Press <kbd>/</kbd> to search</span>
 </div>
@@ -816,9 +859,12 @@ The page is rebuilt every hour from the GitHub API.</p>
 <dd>The workflow is switched off in GitHub (by hand, or after 60 days without repo activity), so nothing runs.</dd>
 <dt><span class="flag quiet">quiet</span></dt>
 <dd>No run for at least 3 days and at least 3 times its usual gap between runs.
-Workflows that pause in the off-season show up here too, so it's a hint, not an error.</dd>
+Workflows that pause in the off-season show up here too, so it's a hint, not an error.
+These are hidden unless you tick <i>Show … quiet</i> next to the filter, or they
+also have a worse flag.</dd>
 <dt><span class="flag no-runs">no runs</span></dt>
-<dd>The workflow has never run, apart from pull requests.</dd>
+<dd>The workflow has never run, apart from pull requests. These are hidden unless
+you tick <i>Show … without runs</i> next to the filter.</dd>
 </dl>
 <p><b>Runs</b>: the last {RUNS} runs, newest on the right, pull requests excluded;
 hover or focus one for its result, trigger, time and duration, click it to open the run.
