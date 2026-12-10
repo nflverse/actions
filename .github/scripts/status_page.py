@@ -1092,7 +1092,6 @@ CSS = """
 :root[data-theme=dark]{%s}
 .top{display:flex;justify-content:space-between;align-items:center;gap:16px}
 .brand{display:flex;align-items:center;gap:16px;flex:none}
-.toc{margin-top:6px;font-size:13px;color:var(--muted)}.toc a.bad{color:var(--fail)}
 @media (max-width:640px){.brand{flex-direction:column-reverse;align-items:flex-end;gap:8px}}
 .brand img{display:block;width:62px;height:72px}
 .theme{display:inline-flex;border:1px solid var(--control);border-radius:6px;overflow:hidden}
@@ -1112,6 +1111,18 @@ h2{scroll-margin-top:calc(var(--sticky-top,0px) + 8px)}
 h2>a{color:inherit}h2>a:hover{text-decoration:none}
 h2>a::after{content:"#";margin-left:6px;color:var(--muted);font-weight:normal;opacity:0}
 h2:hover>a::after,h2>a:focus-visible::after{opacity:1}
+/* Section links: a row under the intro; on wide screens a column on the
+   right that stays put while scrolling, with the current section marked */
+.toc{margin-top:6px;font-size:13px;color:var(--muted)}.toc a.bad{color:var(--fail)}
+.toc a+a::before{content:"·";display:inline-block;margin:0 6px;color:var(--muted)}
+.toc-title{display:none}
+@media (min-width:1200px){main{max-width:1460px;padding-right:196px}
+.toc{position:fixed;top:24px;right:max(16px,calc((100vw - 1460px)/2 + 16px));width:164px;
+margin:0;display:flex;flex-direction:column;gap:2px;border-left:1px solid var(--line)}
+.toc-title{display:block;font-size:12px;font-weight:600;padding:0 0 4px 11px}
+.toc a{padding:2px 0 2px 10px;border-left:2px solid transparent;margin-left:-1px}
+.toc a+a::before{content:none}
+.toc a[aria-current]{border-left-color:var(--link);font-weight:600}}
 a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
 .muted{color:var(--muted)}.sub{font-size:12px;color:var(--muted)}
 .tiles{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}
@@ -1331,9 +1342,21 @@ function rel(d){let v=(d-Date.now())/1000;for(const[n,u]of steps){if(Math.abs(v)
 for(const t of document.querySelectorAll('time')){const d=new Date(t.dateTime);
 t.title=d.toLocaleString();t.textContent=rel(d)}
 
+// The section links mark the section at the top of the window
+const tocLinks=[...document.querySelectorAll('.toc a')];
+const heads=tocLinks.map(a=>document.getElementById(a.hash.slice(1)));
+function markToc(){
+  const y=toolbar.offsetHeight+16;let cur=0;
+  heads.forEach((h,i)=>{if(h&&h.getBoundingClientRect().top<=y)cur=i});
+  if(innerHeight+scrollY>=document.documentElement.scrollHeight-2)cur=heads.length-1;
+  tocLinks.forEach((a,i)=>i===cur?a.setAttribute('aria-current','true'):a.removeAttribute('aria-current'));
+}
+addEventListener('scroll',markToc,{passive:true});addEventListener('resize',markToc);
+
 // Column headers stick right below the toolbar, whatever its height
 const toolbar=document.querySelector('.toolbar');
 new ResizeObserver(()=>document.documentElement.style.setProperty('--sticky-top',toolbar.offsetHeight+'px')).observe(toolbar);
+markToc();
 
 // Search, sort and the checkboxes that show quiet workflows and those
 // without runs. State lives in the URL (?q=...&sort=attention&show=quiet),
@@ -1418,9 +1441,9 @@ def page(data):
         warn_html = f'<h2 id="problems"><a href="#problems">Problems building this page</a></h2><ul class="muted">{items}</ul>'
     sections = [("runs", "Runs"), ("schedule", "Schedule"), ("releases", "Releases"),
                 ("usage", "Usage by action"), ("how-to-read", "How to read this")]
-    toc_html = " · ".join(f'<a href="#{i}">{t}</a>' for i, t in sections)
+    toc_html = "".join(f'<a href="#{i}">{t}</a>' for i, t in sections)
     if warn_html:
-        toc_html += ' · <a class="bad" href="#problems">Problems building this page</a>'
+        toc_html += '<a class="bad" href="#problems">Problems building this page</a>'
     hidden = [hidden_as(w) for w in wfs]
     toggles_html = "".join(
         f'<label class="sub"><input type="checkbox" value="{v}"> Show {hidden.count(v)} {e(label)}</label>'
@@ -1461,7 +1484,7 @@ def page(data):
 and the <a href="#releases">{e(DATA_REPO.split("/")[1])} releases</a> they build.
 <a href="#schedule">When does my data update?</a>
 Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos scanned.</div>
-<nav class="toc" aria-label="Sections">{toc_html}</nav>
+<nav class="toc" aria-label="Sections"><span class="toc-title">On this page</span>{toc_html}</nav>
 </div>
 <div class="brand">
 <div class="theme" role="group" aria-label="Theme">
