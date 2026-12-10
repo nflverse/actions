@@ -16,7 +16,8 @@ Private repos are skipped on purpose: the page is public.
 
 Env: GH_TOKEN (contents and actions read on the org's repos), OUT_DIR
 (default _site), RUNS (runs per workflow, default 20), DISCORD_WEBHOOK_URL
-(post failing workflows to Discord, see "alerts" below; unset: no posts).
+(post failing workflows and missed starts to Discord, see "alerts" below;
+unset: no posts).
 
 Local preview, see the README ("Status page"):
   python3 .github/scripts/status_page.py --from https://status.nflverse.com/data.json
@@ -434,6 +435,13 @@ def schedule(workflows):
 MISSED_WINDOW = timedelta(hours=24)
 MISSED_TOLERANCE = timedelta(minutes=10)
 MISSED_GRACE = timedelta(minutes=10)
+# Missed starts go to Discord only when they leave the data without a
+# scheduled update for at least this long: from the first start of a row of
+# missed ones to the next scheduled start after that row. One missed start of
+# a workflow that runs every 15 minutes doesn't alert (e.g. the minute the
+# crontab is edited), four in a row do; one missed start of an hourly or daily
+# workflow does. The page shows every missed start either way.
+MISSED_ALERT_GAP = timedelta(hours=1)
 
 
 def cron_field(spec, lo, hi):
@@ -511,6 +519,35 @@ def job_since(tz, jobs, commits):
         j["since"] = iso(since[key(j)])
 
 
+def alerting(due, missed, jobs, tz):
+    """The missed starts worth an alert (see MISSED_ALERT_GAP): each row of
+    consecutive missed starts whose first start is at least MISSED_ALERT_GAP
+    before the workflow's next scheduled start after the row."""
+    missed_at = {ts(m) for m in missed}
+    rows, row = [], []
+    for t in due:
+        if t in missed_at:
+            row.append(t)
+        elif row:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    out = []
+    for row in rows:
+        first, last = row[0], row[-1]
+        soon = [
+            t
+            for j in jobs
+            for t in cron_starts(
+                j["cron"], tz, last + timedelta(minutes=1), first + MISSED_ALERT_GAP
+            )
+        ]
+        if not soon:
+            out += [iso(t) for t in row]
+    return out
+
+
 def check_missed(workflows, tz, jobs):
     """Compare the crontab's starts of the last MISSED_WINDOW with the runs
     each workflow had: a start without a run within MISSED_TOLERANCE was
@@ -555,7 +592,12 @@ def check_missed(workflows, tz, jobs):
             else:
                 used.add(hit)
         since = min(max(floor, ts(j["since"])) for j in mine)
-        w["missed"] = {"since": iso(since), "due": len(due), "missed": missed}
+        w["missed"] = {
+            "since": iso(since),
+            "due": len(due),
+            "missed": missed,
+            "alerting": alerting(due, missed, mine, tz),
+        }
         if missed:
             w["flags"].append("missed")
 
@@ -613,7 +655,7 @@ def alert_line(w, icon):
 def missed_line(w, icon):
     m = w["missed"]
     repo = w["repo"].split("/")[1]
-    last = int(ts(m["missed"][-1]).timestamp())
+    last = int(ts(m["alerting"][-1]).timestamp())
     return (
         f"{icon} **{repo}** · [{w['name']}](<{w['url']}>) didn't start "
         f"{len(m['missed'])} of {m['due']} scheduled times since "
@@ -621,27 +663,70 @@ def missed_line(w, icon):
     )
 
 
-# Flag -> (key prefix in the alert state, new/again line, line when it's over)
+# Workflows named in one combined line of missed starts, so a line stays
+# well under Discord's 2000 characters
+GROUP_MAX = 8
+
+
+def missed_lines(ws, icon):
+    """One line per workflow, but workflows that missed the same starts
+    (usually: the server didn't run anything at that minute) share one."""
+    groups = {}
+    for w in ws:
+        groups.setdefault(tuple(w["missed"]["alerting"]), []).append(w)
+    lines = []
+    for times, group in groups.items():
+        if len(group) == 1:
+            lines.append(missed_line(group[0], icon))
+            continue
+        first, last = (int(ts(t).timestamp()) for t in (times[0], times[-1]))
+        when = (
+            f"at <t:{first}:t> (<t:{first}:R>)"
+            if len(times) == 1
+            else f"{len(times)} scheduled times from <t:{first}:t> to <t:{last}:t> (<t:{last}:R>)"
+        )
+        for i in range(0, len(group), GROUP_MAX):
+            names = ", ".join(
+                f"**{w['repo'].split('/')[1]}** · [{w['name']}](<{w['url']}>)"
+                for w in group[i : i + GROUP_MAX]
+            )
+            lines.append(f"{icon} {names} didn't start {when}")
+    return lines
+
+
+# Flag -> (key prefix in the alert state, whether a workflow is alerting,
+# new/again lines for a list of workflows, line when it's over)
 ALERTS = {
-    "failing": ("", alert_line, "works again"),
-    "missed": ("missed:", missed_line, "starts on schedule again"),
+    "failing": (
+        "",
+        lambda w: "failing" in w["flags"],
+        lambda ws, icon: [alert_line(w, icon) for w in ws],
+        "works again",
+    ),
+    "missed": (
+        "missed:",
+        lambda w: bool((w.get("missed") or {}).get("alerting")),
+        missed_lines,
+        "starts on schedule again",
+    ),
 }
 
 
 def alerts(prev, workflows):
     """Lines to post, and the alert state to keep in data.json: wf_key (with
     "missed:" in front for missed runs) -> when it was last posted. Posts a
-    workflow when it starts failing or missing its scheduled starts, every
-    REMIND_AFTER while that goes on, and once when it's over."""
+    workflow when it starts failing or missing its scheduled starts (only
+    those worth an alert, see MISSED_ALERT_GAP), every REMIND_AFTER while
+    that goes on, and once when it's over."""
     before = prev.get("alerts") or {}
     keep, lines, posted = {}, [], []
-    for flag, (prefix, line, over) in ALERTS.items():
+    for flag, (prefix, active, make_lines, over) in ALERTS.items():
         new, again, fixed = [], [], []
         for w in workflows:
             key = prefix + wf_key(w)
             if wf_key(w) in WORKFLOWS_IGNORED:
                 continue
-            if flag not in w["flags"]:
+            if not active(w):
                 if key in before:
                     fixed.append(w)
                 continue
@@ -651,8 +736,8 @@ def alerts(prev, workflows):
             else:
                 (again if last else new).append(w)
         icon = "🔴" if flag == "failing" else "⏰"
-        lines += [line(w, icon) for w in new]
-        lines += [line(w, "🔁") for w in again]
+        lines += make_lines(new, icon)
+        lines += make_lines(again, "🔁")
         lines += [
             f"✅ **{w['repo'].split('/')[1]}** · [{w['name']}](<{w['url']}>) {over}"
             for w in fixed
