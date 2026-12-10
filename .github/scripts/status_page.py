@@ -6,9 +6,11 @@ Scans .github/workflows/ of every public, non-archived nflverse repo for
 `uses: nflverse/actions/...@<ref>` and, for every workflow that has one,
 reads its recent runs. Also lists the release tags of DATA_REPO with the
 date of their newest file, and which workflow builds each one
-(RELEASE_WORKFLOWS). Writes
-OUT_DIR/index.html (the page) and OUT_DIR/data.json (everything the page
-shows).
+(RELEASE_WORKFLOWS), and the update schedule: the cron jobs of the
+droplet's crontab, published by droplet/nflverse-crontab-sync to the branch
+SCHEDULE_BRANCH, plus the GitHub `cron:` schedules left in the workflows.
+Writes OUT_DIR/index.html (the page) and OUT_DIR/data.json (everything the
+page shows).
 
 Private repos are skipped on purpose: the page is public.
 
@@ -86,6 +88,16 @@ ROOT = Path(__file__).resolve().parents[2]
 # Logo, favicons (from nflverse/nflverse) and the 1200x630 social preview
 # card (social-card.png), copied next to index.html
 ASSETS = ROOT / ".github" / "status-page"
+
+# The droplet's crontab (its nflverse block), published by
+# droplet/nflverse-crontab-sync as the file "crontab" on this branch of SELF
+SCHEDULE_BRANCH = "droplet-crontab"
+# "<5 cron fields> gh workflow run <file> -R <owner>/<repo>"
+CRON_JOB = re.compile(
+    r"^(?P<cron>(?:\S+\s+){4}\S+)\s+gh workflow run (?P<file>\S+) -R (?P<repo>[\w.-]+/[\w.-]+)$"
+)
+# A workflow's own schedule: "- cron: '...'" (commented-out lines don't match)
+GH_CRON = re.compile(r"^\s*-\s*cron:\s*['\"]([^'\"]+)['\"]", re.M)
 
 USES = re.compile(
     r"^\s*(?:-\s+)?uses:\s*['\"]?nflverse/actions/([^@\s'\"]+)@([^\s'\"#]+)"
@@ -192,6 +204,7 @@ def inventory():
                         "path": f["path"],
                         "file": f["name"],
                         "uses": uses,
+                        "crons": GH_CRON.findall(text),
                     }
                 )
     return len(repos), found
@@ -340,6 +353,71 @@ def releases(workflows):
             "flags": flags,
         })
     return sorted(out, key=lambda x: x["newest_file"] or "", reverse=True)
+
+
+# --- schedule ---------------------------------------------------------------
+
+
+def parse_crontab(text):
+    """The published crontab -> (CRON_TZ, jobs). The comment line right above
+    a job is its label (what it updates)."""
+    tz, jobs, label = "UTC", [], None
+    for n, line in enumerate(text.splitlines(), start=1):
+        s = line.strip()
+        if not s:
+            label = None
+            continue
+        if s.startswith("CRON_TZ="):
+            tz = s.split("=", 1)[1].strip()
+            continue
+        if s.startswith("#"):
+            label = s.lstrip("#").strip() or None
+            continue
+        m = CRON_JOB.match(s)
+        if not m:
+            warn(f"Schedule: can't read line {n} of the crontab")
+            label = None
+            continue
+        jobs.append(
+            {
+                "cron": " ".join(m["cron"].split()),
+                "repo": m["repo"],
+                "file": m["file"],
+                "label": label,
+                "source": "cron",
+            }
+        )
+        label = None
+    return tz, jobs
+
+
+def schedule(workflows):
+    """When each workflow runs: the droplet's cron jobs (in its CRON_TZ) and
+    the GitHub schedules still in the workflow files (always UTC)."""
+    try:
+        text = get(f"repos/{SELF}/contents/crontab?ref={SCHEDULE_BRANCH}", raw=True)
+        commit = get(f"repos/{SELF}/commits/{SCHEDULE_BRANCH}")
+    except urllib.error.HTTPError as err:
+        warn(f"Can't read the crontab on branch {SCHEDULE_BRANCH} of {SELF}: HTTP {err.code}")
+        return None
+    tz, jobs = parse_crontab(text)
+    for w in workflows:
+        for cron in w.get("crons", []):
+            jobs.append(
+                {
+                    "cron": " ".join(cron.split()),
+                    "repo": w["repo"],
+                    "file": w["file"],
+                    "label": None,
+                    "source": "github",
+                }
+            )
+    return {
+        "tz": tz,
+        "url": f"https://github.com/{SELF}/blob/{SCHEDULE_BRANCH}/crontab",
+        "changed_at": commit["commit"]["committer"]["date"],
+        "jobs": jobs,
+    }
 
 
 # --- alerts -----------------------------------------------------------------
@@ -737,7 +815,100 @@ def usage_rows(by_action):
     return "\n".join(rows)
 
 
-DESCRIPTION = f"Every {ORG} data workflow and how its recent runs went."
+def schedule_rows(sched, workflows):
+    """One row per workflow with a schedule. The times are worked out in the
+    browser (see SCHED_JS), from the cron lines in data-jobs."""
+    by_key = {wf_key(w): w for w in workflows}
+    groups = {}
+    for job in sched["jobs"]:
+        groups.setdefault((job["repo"], job["file"]), []).append(job)
+    rows = []
+    for (repo, file), jobs in sorted(groups.items(), key=lambda g: (repo_key(g[0][0]), g[0][1])):
+        key = f"{repo.split('/')[1]}/{file}"
+        if key in WORKFLOWS_IGNORED:
+            continue
+        w = by_key.get(key)
+        labels = [j["label"] for j in jobs if j["label"]]
+        # One time: its whole label. Several: the part before ":" names the
+        # data, the rest says what each time is for.
+        if len(jobs) == 1 and labels:
+            title = labels[0]
+        else:
+            title = labels[0].split(":")[0] if labels else (w["name"] if w else file)
+        tags = [t for t, k in RELEASE_WORKFLOWS.items() if k == key]
+        url = w["url"] if w else f"https://github.com/{repo}/actions/workflows/{file}"
+        sources = {j["source"] for j in jobs}
+        slots = []
+        for i, j in enumerate(jobs):
+            label = j["label"] or ""
+            context = label.split(":", 1)[1].strip() if ":" in label and len(jobs) > 1 else ""
+            flag = (
+                ' <span class="flag quiet" title="The workflow\'s own cron: GitHub often starts these runs hours late">GitHub schedule</span>'
+                if j["source"] == "github"
+                else ""
+            )
+            slots.append(
+                f'<li data-i="{i}"><span class="desc"><code>{e(j["cron"])}</code></span>'
+                + (f' <span class="muted">· {e(context)}</span>' if context else "")
+                + f"{flag}</li>"
+            )
+        twice = (
+            '<span class="flag failing" title="Started by the droplet\'s crontab and by its own GitHub schedule">runs twice</span>'
+            if sources == {"cron", "github"}
+            else ""
+        )
+        last = w["runs"][0] if w and w["runs"] else None
+        last_html = (
+            f'{run_cell(last)} {time_tag(last["created_at"])}'
+            f'<span class="muted" title="{e(trigger(last))}"> · {e(triggered_by(last))}</span>'
+            if last
+            else '<span class="muted">–</span>'
+        )
+        took = w["median_duration_s"] if w else None
+        search = " ".join([title, *labels, *tags, repo, file]).lower()
+        jobs_json = [
+            {"cron": j["cron"], "tz": sched["tz"] if j["source"] == "cron" else "UTC"}
+            for j in jobs
+        ]
+        rows.append(
+            f"""<tr class="schedrow" data-search="{e(search)}" data-jobs="{e(json.dumps(jobs_json))}">
+<td class="wf"><div class="sname">{e(title)}{twice}</div>
+<div class="sub">{" ".join(f"<code>{e(t)}</code>" for t in tags) or "not an " + e(DATA_REPO.split("/")[1]) + " release"}</div>
+<div class="sub"><a href="{e(url)}">{e(key)}</a></div></td>
+<td class="when"><ul class="slots">{"".join(slots)}</ul>
+<details class="week"><summary>Next 7 days</summary><div class="grid"></div></details></td>
+<td class="next"><span class="nextrun muted">–</span>
+<div class="sub">{"takes about " + fmt_s(took) if took else ""}</div></td>
+<td class="last">{last_html}</td></tr>"""
+        )
+    return "\n".join(rows)
+
+
+def schedule_section(data, wfs):
+    sched = data.get("schedule")
+    if not sched:
+        return """<h2 id="schedule">Update schedule</h2>
+<p class="muted">No schedule data in this build.</p>"""
+    return f"""<h2 id="schedule">Update schedule</h2>
+<div class="legend"><span>When the data workflows run. Most are started by cron on the
+nflverse server, see its <a href="{e(sched['url'])}">published crontab</a>
+(changed {time_tag(sched['changed_at'])}). New data shows up once a run is done, and
+only when the source had something new.
+<a href="#how-to-read">How to read this</a></span></div>
+<div class="legend"><label>Times in <select id="tzsel" aria-label="Time zone">
+<option value="local">your time zone</option>
+<option value="America/New_York">New York (ET)</option>
+<option value="UTC">UTC</option></select></label></div>
+<div class="scroll"><table id="schedtable" data-tz="{e(sched['tz'])}">
+<thead><tr><th>Data · workflow</th><th>When</th><th>Next run</th><th>Last run · triggered by</th></tr></thead>
+<tbody>
+{schedule_rows(sched, wfs)}
+<tr class="none" id="schednone" hidden><td colspan="4">No schedules match</td></tr>
+</tbody></table></div>
+"""
+
+
+DESCRIPTION = f"Every {ORG} data workflow, when it runs and how its recent runs went."
 
 # Theme: follows the system unless the switch sets data-theme on <html>
 DARK = """--bg:#0d1117;--fg:#e6edf3;--muted:#8d96a0;
@@ -838,6 +1009,19 @@ padding:8px 10px;border-bottom:1px solid var(--line)}
 #wfbody td.last time{color:var(--fg)}
 #wfbody tr.wfrow:last-child{border-bottom:0}}
 [hidden]{display:none!important}
+td.when{white-space:normal;min-width:280px}
+.sname{font-weight:600}.sname .flag{margin-left:6px;font-weight:600}
+.slots{list-style:none;margin:0;padding:0}.slots li{margin:0 0 2px}
+.slots li.is-next .desc{font-weight:600}
+.slots li.is-next .desc::after{content:" ← next";font-weight:normal;color:var(--muted);font-size:12px}
+td.last .run{display:inline-block;vertical-align:-3px;margin-right:4px}
+#tzsel{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--control);border-radius:6px;padding:2px 6px}
+details.week summary{font-size:12px;margin-top:4px}
+.grid{display:grid;grid-template-columns:auto repeat(24,minmax(10px,14px));gap:2px;font-size:10px;
+color:var(--muted);margin-top:6px;align-items:center}
+.grid .c{height:12px;border-radius:2px;background:var(--empty)}
+.grid .c.on{background:var(--link)}.grid .c.past{opacity:.35}
+.grid .h{text-align:left;font-variant-numeric:tabular-nums}.grid .d{padding-right:6px;white-space:nowrap}
 """
 
 # Runs in <head> so the page never flashes in the wrong theme
@@ -851,6 +1035,106 @@ function themeColor(){const t=document.documentElement.dataset.theme;
 for(const m of document.querySelectorAll('meta[name=theme-color]')){
 m.dataset.media??=m.media;m.media=t?'all':m.dataset.media;
 if(t)m.content=t==='dark'?'#0d1117':'#ffffff';else m.content=m.dataset.media.includes('dark')?'#0d1117':'#ffffff'}}
+"""
+
+# Update schedule: cron lines -> next run, description and week view in the
+# chosen time zone. Cron semantics as in cron(8): day-of-month and
+# day-of-week are ORed when both are restricted. Assumes the crontab's time
+# zone has whole-hour offsets (true for New York and UTC).
+SCHED_JS = r"""
+(()=>{
+const table=document.getElementById('schedtable');if(!table)return;
+const DOW=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const DOWS=['Sundays','Mondays','Tuesdays','Wednesdays','Thursdays','Fridays','Saturdays'];
+const MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const HOUR=3600e3,DAY=24*HOUR,HORIZON=400*24,H0=Math.floor(Date.now()/HOUR)*HOUR;
+function field(s,lo,hi){const set=new Set();
+  for(const part of s.split(',')){const[r,st]=part.split('/');const step=st?+st:1;let a,b;
+    if(r==='*'){a=lo;b=hi}else if(r.includes('-')){[a,b]=r.split('-').map(Number)}else{a=+r;b=st?hi:a}
+    for(let v=a;v<=b;v+=step)set.add(v)}
+  return{all:s==='*',set,sorted:[...set].sort((x,y)=>x-y)}}
+function parse(c){const f=c.trim().split(/\s+/);const dow=field(f[4],0,7);
+  if(dow.set.has(7)){dow.set.delete(7);dow.set.add(0);dow.sorted=[...dow.set].sort((x,y)=>x-y)}
+  return{min:field(f[0],0,59),hour:field(f[1],0,23),dom:field(f[2],1,31),mon:field(f[3],1,12),dow}}
+const fmts={};
+function parts(tz,t){const f=fmts[tz]??=new Intl.DateTimeFormat('en-US',{timeZone:tz,hourCycle:'h23',
+  year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric',weekday:'short'});
+  const o={};for(const x of f.formatToParts(t))o[x.type]=x.value;
+  return{y:+o.year,mon:+o.month,dom:+o.day,hour:+o.hour%24,min:+o.minute,dow:DOW.indexOf(o.weekday)}}
+const tables={};
+const table_=tz=>tables[tz]??=Array.from({length:HORIZON},(_,i)=>parts(tz,H0+i*HOUR));
+const dayOK=(c,p)=>{const a=c.dom.set.has(p.dom),b=c.dow.set.has(p.dow);return(!c.dom.all&&!c.dow.all)?a||b:a&&b};
+function occ(job,from,to,first){const c=job.c,tb=table_(job.tz),out=[];
+  for(let i=Math.max(0,Math.floor((from-H0)/HOUR));i<HORIZON;i++){const t0=H0+i*HOUR;if(t0>=to)break;
+    const p=tb[i];if(!c.mon.set.has(p.mon)||!c.hour.set.has(p.hour)||!dayOK(c,p))continue;
+    for(const m of c.min.sorted){const t=t0+m*60e3;if(t>=from&&t<to){if(first)return t;out.push(t)}}}
+  return first?null:out}
+const next=(job,from)=>occ(job,from,Infinity,true);
+const wall=(tz,t)=>{const p=parts(tz,t);return Date.UTC(p.y,p.mon-1,p.dom,p.hour,p.min)};
+let hmFmt;const hm=m=>hmFmt.format(Date.UTC(2000,0,1,0,((m%1440)+1440)%1440));
+function runs(vals,lo,hi){const r=[];for(const v of vals){const l=r[r.length-1];if(l&&v===l[1]+1)l[1]=v;else r.push([v,v])}
+  if(r.length>1&&r[0][0]===lo&&r[r.length-1][1]===hi){const l=r.pop();r[0]=[l[0],r[0][1]]}return r}
+const span=([a,b],names)=>a===b?names(a):`${names(a)}–${names(b)}`;
+function describe(job,disp,fallback){
+  const c=job.c,ref=next(job,Date.now());
+  if(ref===null)return{text:'not in the next 12 months'};
+  const tz=fallback?job.tz:disp,off=(wall(tz,ref)-wall(job.tz,ref))/60e3;
+  let times,shift=0;const mins=c.min.sorted;
+  if(mins.length>1){const every=`every ${mins[1]-mins[0]} min`;
+    times=c.hour.all?every:every+', '+runs(c.hour.sorted,0,23).map(([a,b])=>`${hm(a*60+off)}–${hm((b+1)*60+off)}`).join(', ')}
+  else if(c.hour.all){times=`hourly at :${String(((mins[0]+off)%60+60)%60).padStart(2,'0')}`}
+  else{const ts=c.hour.sorted.map(h=>h*60+mins[0]+off);const sh=new Set(ts.map(t=>Math.floor(t/1440)));
+    shift=sh.size===1?[...sh][0]:null;
+    const hourly=ts.length>4&&ts.every((t,i)=>!i||t-ts[i-1]===60);
+    const td=[...ts].sort((a,b)=>((a%1440)+1440)%1440-((b%1440)+1440)%1440);
+    times=hourly?`hourly ${hm(ts[0])}–${hm(ts[ts.length-1])}`:'at '+td.map(hm).join(', ')}
+  // Day names and dates are in the crontab's time zone: when the times move to
+  // another day, shift weekdays; for dates, describe it in the crontab's time
+  if(!fallback&&((shift===null&&!c.dow.all)||(shift!==0&&!c.dom.all)))return describe(job,disp,true);
+  if(shift===null)shift=0;
+  let days='',months=c.mon.all?'':runs(c.mon.sorted,1,12).map(r=>span(r,m=>MON[m-1])).join(', ');
+  if(!c.dow.all){const ds=[...new Set(c.dow.sorted.map(d=>((d+shift)%7+7)%7))].sort((a,b)=>a-b);
+    days=ds.length===1?DOWS[ds[0]]:runs(ds,0,6).map(r=>span(r,d=>DOW[d])).join(', ')}
+  if(!c.dom.all){const dd=runs(c.dom.sorted,1,31).map(r=>span(r,d=>d)).join(', ');
+    const one=c.dom.set.size===1,ord=d=>d+(d%10===1&&d!==11?'st':d%10===2&&d!==12?'nd':d%10===3&&d!==13?'rd':'th');
+    const d2=c.mon.set.size===1?`${MON[c.mon.sorted[0]-1]} ${dd}`:one?`the ${ord(c.dom.sorted[0])} of the month`:`days ${dd}`;
+    if(c.mon.set.size===1)months='';days=days?`${d2} or ${days}`:d2}
+  if(!days&&!/^(every|hourly)/.test(times))days='daily';
+  let text=[days,times].filter(Boolean).join(' ');text=text[0].toUpperCase()+text.slice(1);
+  return{text,months,note:fallback&&job.tz!==disp?job.tz==='UTC'?'UTC':'New York time':''}}
+const rows=[...table.querySelectorAll('tr.schedrow')].map(tr=>({tr,
+  jobs:JSON.parse(tr.dataset.jobs).map(j=>({...j,c:parse(j.cron)}))}));
+const sel=document.getElementById('tzsel'),local=Intl.DateTimeFormat().resolvedOptions().timeZone;
+sel.options[0].textContent=`your time zone (${local})`;
+try{const t=localStorage.getItem('tz');if(t&&[...sel.options].some(o=>o.value===t))sel.value=t}catch(e){}
+const dispTz=()=>sel.value==='local'?local:sel.value;
+function week(row,disp){const now=Date.now(),grid=row.tr.querySelector('.grid');
+  const keys=[],labels=[];for(let k=0;k<7;k++){const p=parts(disp,now+k*DAY);keys.push(`${p.y}-${p.mon}-${p.dom}`);labels.push(`${DOW[p.dow]} ${MON[p.mon-1]} ${p.dom}`)}
+  const cnt={};const pn=parts(disp,now);
+  for(const j of row.jobs)for(const t of occ(j,now,now+7*DAY)){const p=parts(disp,t);const k=`${p.y}-${p.mon}-${p.dom}|${p.hour}`;cnt[k]=(cnt[k]||0)+1}
+  const h=['<span></span>'];for(let x=0;x<24;x++)h.push(`<span class="h">${x%6?'':hm(x*60).replace(/:00/,'')}</span>`);
+  for(let d=0;d<7;d++){h.push(`<span class="d">${labels[d]}</span>`);
+    for(let x=0;x<24;x++){const n=cnt[`${keys[d]}|${x}`]||0,past=d===0&&x<pn.hour;
+      h.push(`<span class="c${n?' on':''}${past?' past':''}" title="${labels[d]}, ${hm(x*60)}: ${n?n+' start'+(n>1?'s':''):'no start'}"></span>`)}}
+  grid.innerHTML=h.join('')}
+function render(){const disp=dispTz(),now=Date.now();
+  hmFmt=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit',timeZone:'UTC'});
+  const abs=new Intl.DateTimeFormat(undefined,{timeZone:disp,weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+  for(const row of rows){const lis=row.tr.querySelectorAll('.slots li');let best=null;
+    row.jobs.forEach((j,i)=>{const d=describe(j,disp,false);const el=lis[i].querySelector('.desc');
+      el.textContent=d.text;el.title=`cron: ${j.cron} (${j.tz})`;
+      if(d.months){const m=document.createElement('span');m.className='muted';m.textContent=` · ${d.months}`;el.append(m)}
+      if(d.note){const m=document.createElement('span');m.className='muted';m.textContent=` (${d.note})`;el.append(m)}
+      j.next=next(j,now);if(j.next!==null&&(best===null||j.next<best))best=j.next});
+    row.jobs.forEach((j,i)=>lis[i].classList.toggle('is-next',best!==null&&j.next===best&&row.jobs.length>1));
+    const n=row.tr.querySelector('.nextrun');
+    if(best===null){n.textContent='not in the next 12 months';n.title=''}
+    else{n.textContent=rel(new Date(best));n.title=abs.format(best);n.classList.remove('muted')}
+    const det=row.tr.querySelector('details.week');if(det.open)week(row,disp)}}
+for(const row of rows)row.tr.querySelector('details.week').addEventListener('toggle',ev=>{if(ev.target.open)week(row,dispTz())});
+sel.addEventListener('change',()=>{try{sel.value==='local'?localStorage.removeItem('tz'):localStorage.setItem('tz',sel.value)}catch(e){}render()});
+render();setInterval(render,60e3);
+})();
 """
 
 JS = THEME_COLOR + f"const ORDER={json.dumps(ORDER)};" + r"""
@@ -885,6 +1169,7 @@ const body=document.getElementById('wfbody'),table=body.closest('table');
 const groups=[...body.querySelectorAll('tr.group')],rows=[...body.querySelectorAll('tr.wfrow')];
 const uses=[...document.querySelectorAll('tr.userow')];
 const rels=[...document.querySelectorAll('tr.relrow')],relnone=document.getElementById('relnone');
+const scheds=[...document.querySelectorAll('tr.schedrow')],schednone=document.getElementById('schednone');
 const grouped=[...body.children],count=document.getElementById('count');
 const none=document.getElementById('none'),usenone=document.getElementById('usenone');
 const toggles=[...document.querySelectorAll('.toolbar input[type=checkbox]')];
@@ -911,6 +1196,7 @@ function apply(){
     g.hidden=!mine.some(r=>!r.hidden)}
   tWorkflows.textContent=kept.length;tRepos.textContent=new Set(kept.map(r=>r.dataset.repo)).size;
   let ushown=0;for(const u of uses){const ok=hit(u);u.hidden=!ok;ushown+=ok}
+  if(scheds.length){let sshown=0;for(const r of scheds){const ok=hit(r);r.hidden=!ok;sshown+=ok}schednone.hidden=sshown>0}
   if(rels.length){let rshown=0;for(const r of rels){const ok=hit(r);r.hidden=!ok;rshown+=ok}relnone.hidden=rshown>0}
   none.hidden=shown>0;usenone.hidden=ushown>0;
   const attention=sort.value==='attention';
@@ -920,7 +1206,7 @@ function apply(){
   body.appendChild(none);
   count.textContent=terms.length?`${shown} of ${kept.length} workflows`:'';
   const p=new URLSearchParams();if(q.value)p.set('q',q.value);if(attention)p.set('sort','attention');if(shownFlags.size)p.set('show',[...shownFlags].join(','));
-  const qs=p.toString().replace(/%2C/g,',');history.replaceState(null,'',qs?'?'+qs:location.pathname);
+  const qs=p.toString().replace(/%2C/g,',');history.replaceState(null,'',(qs?'?'+qs:location.pathname)+location.hash);
 }
 q.addEventListener('input',apply);sort.addEventListener('change',apply);for(const t of toggles)t.addEventListener('change',apply);
 addEventListener('keydown',ev=>{
@@ -993,6 +1279,7 @@ def page(data):
 <h1>nflverse workflow status</h1>
 <div class="muted">Workflows that use <a href="https://github.com/{e(SELF)}">{e(SELF)}</a>
 and the <a href="#releases">{e(DATA_REPO.split("/")[1])} releases</a> they build.
+<a href="#schedule">When does my data update?</a>
 Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos scanned.</div>
 </div>
 <div class="brand">
@@ -1004,7 +1291,7 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <div class="tiles">{tiles_html}</div>
 
 <div class="toolbar">
-<input id="q" type="search" placeholder="Filter by repo, workflow, action or flag" aria-label="Filter workflows" autocomplete="off">
+<input id="q" type="search" placeholder="Filter by repo, workflow, data, action or flag" aria-label="Filter workflows" autocomplete="off">
 <label class="sub">Order <select id="sort" aria-label="Order">
 <option value="repo">Grouped by repo</option>
 <option value="attention">Needs attention first</option></select></label>
@@ -1028,6 +1315,7 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <tr class="none" id="none" hidden><td colspan="4">No workflows match</td></tr>
 </tbody></table></div>
 
+{schedule_section(data, wfs)}
 
 <h2 id="releases">Data releases</h2>
 <div class="legend"><span>Release tags of
@@ -1075,6 +1363,15 @@ Run button (such as a cron job outside GitHub), with the event if it wasn't a di
 (push, ...), or <i>GitHub schedule</i> (the workflow's own <code>cron</code>).
 Hover a workflow's name for its full name and file.
 <b>Median time</b>: how long the successful runs among them took.</p>
+<p><b>Update schedule</b>: one row per workflow, with the release tags it uploads to
+(what <code>load_*()</code> reads) and every time it is started. The times come from the
+<code>cron</code> lines and are shown in the time zone you pick: your own by default.
+The cron jobs run in New York time and follow its daylight saving time, so in other time
+zones a run can move by an hour for a few weeks a year. <span class="flag quiet">GitHub
+schedule</span> marks a workflow's own <code>cron</code>, which GitHub often starts hours
+late. <b>Next run</b> is the next start of any of the workflow's times; the run then takes
+about its median time. <b>Next 7 days</b> shows the hours with a start, in your chosen time
+zone. A run doesn't always mean new data: a workflow uploads only what changed.</p>
 <p><b>Data releases</b>: <b>Newest file</b> is the tag's last upload (the timestamp
 files don't count). Workflows upload only when something changed, so an old date next
 to a green workflow can be fine, such as no new games. <b>Datasets</b>: files counted
@@ -1086,7 +1383,7 @@ hand or not at all.</p>
 {warn_html}
 <footer>Built by <a href="https://github.com/{e(SELF)}/blob/main/.github/workflows/status-page.yaml">status-page.yaml</a>
 every hour. Raw data: <a href="data.json">data.json</a>.</footer>
-</main><script>{JS}</script></body></html>
+</main><script>{JS}{SCHED_JS}</script></body></html>
 """
 
 
@@ -1134,6 +1431,7 @@ def main():
         "workflows": workflows,
         "usage": usage(workflows),
         "releases": releases(workflows),
+        "schedule": schedule(workflows),
         "warnings": warnings,
     }
     if WEBHOOK:
