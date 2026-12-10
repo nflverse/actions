@@ -237,6 +237,18 @@ It needs a private key of the "nflverse actions" app at
 has its own key, so it can be revoked in the app settings without touching
 the workflows' `NFLVERSE_APP_PRIVATE_KEY`.
 
+The dispatch lines sit in a marked `BEGIN nflverse` / `END nflverse` block of
+the droplet's crontab. Every 15 minutes,
+[`droplet/nflverse-crontab-sync`](droplet/nflverse-crontab-sync) publishes
+that block as [`crontab`](https://github.com/nflverse/actions/blob/droplet-crontab/crontab)
+on the orphan branch `droplet-crontab` (outside the "main" ruleset), without
+private `##` notes and log redirects, and dispatches the status page when it
+changed. It refuses to publish anything but comments and
+`$GH workflow run <file> -R nflverse/<repo>` lines. The `# ...` comment above
+a job is its public label: it says what runs, not when. The copy here is the
+reference; the one that runs is `/home/ben/bin/nflverse-crontab-sync` on the
+droplet.
+
 ## Rules
 
 - **Set `shell: bash` in container jobs.** `run:` steps in a job with
