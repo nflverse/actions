@@ -1054,9 +1054,9 @@ def schedule_rows(sched, workflows):
 def schedule_section(data, wfs):
     sched = data.get("schedule")
     if not sched:
-        return """<h2 id="schedule">Update schedule</h2>
+        return """<h2 id="schedule"><a href="#schedule">Update schedule</a></h2>
 <p class="muted">No schedule data in this build.</p>"""
-    return f"""<h2 id="schedule">Update schedule</h2>
+    return f"""<h2 id="schedule"><a href="#schedule">Update schedule</a></h2>
 <div class="legend"><span>When the data workflows run. Most are started by cron on the
 nflverse server, see its <a href="{e(sched['url'])}">published crontab</a>
 (changed {time_tag(sched['changed_at'])}). New data shows up once a run is done, and
@@ -1105,6 +1105,24 @@ body{margin:0;background:var(--bg);color:var(--fg);
 font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
 main{max-width:1280px;margin:0 auto;padding:24px 16px 48px}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:36px 0 8px}
+/* Headings link to themselves, with a # on hover; jumping to one keeps it
+   clear of the sticky toolbar */
+h2{scroll-margin-top:calc(var(--sticky-top,0px) + 8px)}
+h2>a{color:inherit}h2>a:hover{text-decoration:none}
+h2>a::after{content:"#";margin-left:6px;color:var(--muted);font-weight:normal;opacity:0}
+h2:hover>a::after,h2>a:focus-visible::after{opacity:1}
+/* Section links: a row under the intro; on wide screens a column on the
+   right that stays put while scrolling, with the current section marked */
+.toc{margin-top:6px;font-size:13px;color:var(--muted)}.toc a.bad{color:var(--fail)}
+.toc a+a::before{content:"·";display:inline-block;margin:0 6px;color:var(--muted)}
+.toc-title{display:none}
+@media (min-width:1200px){main{max-width:1460px;padding-right:196px}
+.toc{position:fixed;top:24px;right:max(16px,calc((100vw - 1460px)/2 + 16px));width:164px;
+margin:0;display:flex;flex-direction:column;gap:2px;border-left:1px solid var(--line)}
+.toc-title{display:block;font-size:12px;font-weight:600;padding:0 0 4px 11px}
+.toc a{padding:2px 0 2px 10px;border-left:2px solid transparent;margin-left:-1px}
+.toc a+a::before{content:none}
+.toc a[aria-current]{border-left-color:var(--link);font-weight:600}}
 a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
 .muted{color:var(--muted)}.sub{font-size:12px;color:var(--muted)}
 .tiles{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}
@@ -1324,9 +1342,21 @@ function rel(d){let v=(d-Date.now())/1000;for(const[n,u]of steps){if(Math.abs(v)
 for(const t of document.querySelectorAll('time')){const d=new Date(t.dateTime);
 t.title=d.toLocaleString();t.textContent=rel(d)}
 
+// The section links mark the section at the top of the window
+const tocLinks=[...document.querySelectorAll('.toc a')];
+const heads=tocLinks.map(a=>document.getElementById(a.hash.slice(1)));
+function markToc(){
+  const y=toolbar.offsetHeight+16;let cur=0;
+  heads.forEach((h,i)=>{if(h&&h.getBoundingClientRect().top<=y)cur=i});
+  if(innerHeight+scrollY>=document.documentElement.scrollHeight-2)cur=heads.length-1;
+  tocLinks.forEach((a,i)=>i===cur?a.setAttribute('aria-current','true'):a.removeAttribute('aria-current'));
+}
+addEventListener('scroll',markToc,{passive:true});addEventListener('resize',markToc);
+
 // Column headers stick right below the toolbar, whatever its height
 const toolbar=document.querySelector('.toolbar');
 new ResizeObserver(()=>document.documentElement.style.setProperty('--sticky-top',toolbar.offsetHeight+'px')).observe(toolbar);
+markToc();
 
 // Search, sort and the checkboxes that show quiet workflows and those
 // without runs. State lives in the URL (?q=...&sort=attention&show=quiet),
@@ -1408,7 +1438,12 @@ def page(data):
     warn_html = ""
     if data["warnings"]:
         items = "".join(f"<li>{e(w)}</li>" for w in data["warnings"])
-        warn_html = f'<h2>Problems building this page</h2><ul class="muted">{items}</ul>'
+        warn_html = f'<h2 id="problems"><a href="#problems">Problems building this page</a></h2><ul class="muted">{items}</ul>'
+    sections = [("runs", "Runs"), ("schedule", "Schedule"), ("releases", "Releases"),
+                ("usage", "Usage by action"), ("how-to-read", "How to read this")]
+    toc_html = "".join(f'<a href="#{i}">{t}</a>' for i, t in sections)
+    if warn_html:
+        toc_html += '<a class="bad" href="#problems">Problems building this page</a>'
     hidden = [hidden_as(w) for w in wfs]
     toggles_html = "".join(
         f'<label class="sub"><input type="checkbox" value="{v}"> Show {hidden.count(v)} {e(label)}</label>'
@@ -1449,6 +1484,7 @@ def page(data):
 and the <a href="#releases">{e(DATA_REPO.split("/")[1])} releases</a> they build.
 <a href="#schedule">When does my data update?</a>
 Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos scanned.</div>
+<nav class="toc" aria-label="Sections"><span class="toc-title">On this page</span>{toc_html}</nav>
 </div>
 <div class="brand">
 <div class="theme" role="group" aria-label="Theme">
@@ -1468,7 +1504,7 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <span class="sub">Press <kbd>/</kbd> to search</span>
 </div>
 
-<h2>Recent runs</h2>
+<h2 id="runs"><a href="#runs">Recent runs</a></h2>
 <div class="legend"><span><i style="background:var(--ok)"></i>success</span>
 <span><i style="background:var(--fail)"></i>failure</span>
 <span><i style="background:var(--cancel)"></i>cancelled / skipped</span>
@@ -1485,7 +1521,7 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 
 {schedule_section(data, wfs)}
 
-<h2 id="releases">Data releases</h2>
+<h2 id="releases"><a href="#releases">Data releases</a></h2>
 <div class="legend"><span>Release tags of
 <a href="https://github.com/{e(DATA_REPO)}/releases">{e(DATA_REPO)}</a>, the files the
 <code>load_*()</code> functions read, newest first.
@@ -1498,14 +1534,14 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <tr class="none" id="relnone"{" hidden" if rels else ""}><td colspan="6">{"No releases match" if rels else "No release data"}</td></tr>
 </tbody></table></div>
 
-<h2>Usage by action</h2>
+<h2 id="usage"><a href="#usage">Usage by action</a></h2>
 <div class="scroll"><table>
 <thead><tr><th>Action</th><th class="num">Repos</th><th class="num">Workflows</th><th>Refs</th><th>Where</th></tr></thead>
 <tbody>
 {usage_rows(data['usage'])}
 <tr class="none" id="usenone" hidden><td colspan="5">No actions match</td></tr>
 </tbody></table></div>
-<h2 id="how-to-read">How to read this</h2>
+<h2 id="how-to-read"><a href="#how-to-read">How to read this</a></h2>
 <div class="help">
 <p>Every workflow in a public {ORG} repo that uses an action from
 <a href="https://github.com/{e(SELF)}">{e(SELF)}</a> shows up here, without registering it.
