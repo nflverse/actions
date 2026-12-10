@@ -1054,9 +1054,9 @@ def schedule_rows(sched, workflows):
 def schedule_section(data, wfs):
     sched = data.get("schedule")
     if not sched:
-        return """<h2 id="schedule">Update schedule</h2>
+        return """<h2 id="schedule"><a href="#schedule">Update schedule</a></h2>
 <p class="muted">No schedule data in this build.</p>"""
-    return f"""<h2 id="schedule">Update schedule</h2>
+    return f"""<h2 id="schedule"><a href="#schedule">Update schedule</a></h2>
 <div class="legend"><span>When the data workflows run. Most are started by cron on the
 nflverse server, see its <a href="{e(sched['url'])}">published crontab</a>
 (changed {time_tag(sched['changed_at'])}). New data shows up once a run is done, and
@@ -1105,6 +1105,12 @@ body{margin:0;background:var(--bg);color:var(--fg);
 font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
 main{max-width:1280px;margin:0 auto;padding:24px 16px 48px}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:36px 0 8px}
+/* Headings link to themselves, with a # on hover; jumping to one keeps it
+   clear of the sticky toolbar */
+h2{scroll-margin-top:calc(var(--sticky-top,0px) + 8px)}
+h2>a{color:inherit}h2>a:hover{text-decoration:none}
+h2>a::after{content:"#";margin-left:6px;color:var(--muted);font-weight:normal;opacity:0}
+h2:hover>a::after,h2>a:focus-visible::after{opacity:1}
 a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
 .muted{color:var(--muted)}.sub{font-size:12px;color:var(--muted)}
 .tiles{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}
@@ -1408,7 +1414,7 @@ def page(data):
     warn_html = ""
     if data["warnings"]:
         items = "".join(f"<li>{e(w)}</li>" for w in data["warnings"])
-        warn_html = f'<h2>Problems building this page</h2><ul class="muted">{items}</ul>'
+        warn_html = f'<h2 id="problems"><a href="#problems">Problems building this page</a></h2><ul class="muted">{items}</ul>'
     hidden = [hidden_as(w) for w in wfs]
     toggles_html = "".join(
         f'<label class="sub"><input type="checkbox" value="{v}"> Show {hidden.count(v)} {e(label)}</label>'
@@ -1468,7 +1474,7 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <span class="sub">Press <kbd>/</kbd> to search</span>
 </div>
 
-<h2>Recent runs</h2>
+<h2 id="runs"><a href="#runs">Recent runs</a></h2>
 <div class="legend"><span><i style="background:var(--ok)"></i>success</span>
 <span><i style="background:var(--fail)"></i>failure</span>
 <span><i style="background:var(--cancel)"></i>cancelled / skipped</span>
@@ -1485,7 +1491,7 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 
 {schedule_section(data, wfs)}
 
-<h2 id="releases">Data releases</h2>
+<h2 id="releases"><a href="#releases">Data releases</a></h2>
 <div class="legend"><span>Release tags of
 <a href="https://github.com/{e(DATA_REPO)}/releases">{e(DATA_REPO)}</a>, the files the
 <code>load_*()</code> functions read, newest first.
@@ -1498,14 +1504,14 @@ Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos s
 <tr class="none" id="relnone"{" hidden" if rels else ""}><td colspan="6">{"No releases match" if rels else "No release data"}</td></tr>
 </tbody></table></div>
 
-<h2>Usage by action</h2>
+<h2 id="usage"><a href="#usage">Usage by action</a></h2>
 <div class="scroll"><table>
 <thead><tr><th>Action</th><th class="num">Repos</th><th class="num">Workflows</th><th>Refs</th><th>Where</th></tr></thead>
 <tbody>
 {usage_rows(data['usage'])}
 <tr class="none" id="usenone" hidden><td colspan="5">No actions match</td></tr>
 </tbody></table></div>
-<h2 id="how-to-read">How to read this</h2>
+<h2 id="how-to-read"><a href="#how-to-read">How to read this</a></h2>
 <div class="help">
 <p>Every workflow in a public {ORG} repo that uses an action from
 <a href="https://github.com/{e(SELF)}">{e(SELF)}</a> shows up here, without registering it.
