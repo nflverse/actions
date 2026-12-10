@@ -191,10 +191,16 @@ actions but don't update data (package checks such as R-CMD-check) can be left
 out of the runs table with `WORKFLOWS_IGNORED` in the script; they still count
 under "Usage by action".
 
-**Discord alerts:** the build on main posts failing workflows (the
-`failing` flag only) to the nflverse Discord via the webhook in the
-`DISCORD_WEBHOOK_URL` secret: 🔴 when a workflow starts failing, 🔁 once a
-day while it keeps failing, ✅ once when it works again. Nobody gets pinged.
+**Discord alerts:** the build on main posts failing workflows and missed
+scheduled starts to the nflverse Discord via the webhook in the
+`DISCORD_WEBHOOK_URL` secret: 🔴 when a workflow starts failing, ⏰ when it
+misses scheduled starts, 🔁 once a day while that goes on, ✅ once when it's
+over. Nobody gets pinged. Missed starts are posted only when they leave the
+data without a scheduled update for at least an hour (`MISSED_ALERT_GAP`):
+one missed start of a workflow that runs every 15 minutes isn't posted (the
+page still flags it), four in a row are; one missed start of an hourly or
+daily workflow is. Workflows that missed the same starts (usually the server
+skipping a minute) share one line.
 Which failures were posted and when is kept under `alerts` in `data.json`,
 so each build compares with the deployed one. If that can't be read, the
 build skips the alerts, and the next one posts the current failures again as
