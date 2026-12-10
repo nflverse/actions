@@ -1092,6 +1092,7 @@ CSS = """
 :root[data-theme=dark]{%s}
 .top{display:flex;justify-content:space-between;align-items:center;gap:16px}
 .brand{display:flex;align-items:center;gap:16px;flex:none}
+.toc{margin-top:6px;font-size:13px;color:var(--muted)}.toc a.bad{color:var(--fail)}
 @media (max-width:640px){.brand{flex-direction:column-reverse;align-items:flex-end;gap:8px}}
 .brand img{display:block;width:62px;height:72px}
 .theme{display:inline-flex;border:1px solid var(--control);border-radius:6px;overflow:hidden}
@@ -1415,6 +1416,11 @@ def page(data):
     if data["warnings"]:
         items = "".join(f"<li>{e(w)}</li>" for w in data["warnings"])
         warn_html = f'<h2 id="problems"><a href="#problems">Problems building this page</a></h2><ul class="muted">{items}</ul>'
+    sections = [("runs", "Runs"), ("schedule", "Schedule"), ("releases", "Releases"),
+                ("usage", "Usage by action"), ("how-to-read", "How to read this")]
+    toc_html = " · ".join(f'<a href="#{i}">{t}</a>' for i, t in sections)
+    if warn_html:
+        toc_html += ' · <a class="bad" href="#problems">Problems building this page</a>'
     hidden = [hidden_as(w) for w in wfs]
     toggles_html = "".join(
         f'<label class="sub"><input type="checkbox" value="{v}"> Show {hidden.count(v)} {e(label)}</label>'
@@ -1455,6 +1461,7 @@ def page(data):
 and the <a href="#releases">{e(DATA_REPO.split("/")[1])} releases</a> they build.
 <a href="#schedule">When does my data update?</a>
 Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos scanned.</div>
+<nav class="toc" aria-label="Sections">{toc_html}</nav>
 </div>
 <div class="brand">
 <div class="theme" role="group" aria-label="Theme">
