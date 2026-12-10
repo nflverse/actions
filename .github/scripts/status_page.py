@@ -39,6 +39,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ORG = "nflverse"
 TOKEN = os.environ.get("GH_TOKEN")
@@ -395,12 +396,13 @@ def schedule(workflows):
     """When each workflow runs: the droplet's cron jobs (in its CRON_TZ) and
     the GitHub schedules still in the workflow files (always UTC)."""
     try:
-        text = get(f"repos/{SELF}/contents/crontab?ref={SCHEDULE_BRANCH}", raw=True)
-        commit = get(f"repos/{SELF}/commits/{SCHEDULE_BRANCH}")
-    except urllib.error.HTTPError as err:
-        warn(f"Can't read the crontab on branch {SCHEDULE_BRANCH} of {SELF}: HTTP {err.code}")
+        commits = get(f"repos/{SELF}/commits?sha={SCHEDULE_BRANCH}&per_page=30")
+        text = get(f"repos/{SELF}/contents/crontab?ref={commits[0]['sha']}", raw=True)
+    except (urllib.error.HTTPError, IndexError) as err:
+        warn(f"Can't read the crontab on branch {SCHEDULE_BRANCH} of {SELF}: {err}")
         return None
     tz, jobs = parse_crontab(text)
+    job_since(tz, jobs, commits)
     for w in workflows:
         for cron in w.get("crons", []):
             jobs.append(
@@ -412,12 +414,148 @@ def schedule(workflows):
                     "source": "github",
                 }
             )
+    changed_at = commits[0]["commit"]["committer"]["date"]
+    check_missed(workflows, tz, jobs)
     return {
         "tz": tz,
         "url": f"https://github.com/{SELF}/blob/{SCHEDULE_BRANCH}/crontab",
-        "changed_at": commit["commit"]["committer"]["date"],
+        "changed_at": changed_at,
         "jobs": jobs,
     }
+
+
+# --- missed runs ------------------------------------------------------------
+
+# How far back scheduled starts are checked, how long after a start its run
+# may be created (dispatches show up within seconds), and how old a start
+# must be before it counts (its run may not exist yet)
+MISSED_WINDOW = timedelta(hours=24)
+MISSED_TOLERANCE = timedelta(minutes=10)
+MISSED_GRACE = timedelta(minutes=10)
+
+
+def cron_field(spec, lo, hi):
+    """The values of one cron field, e.g. "*/15", "1,7,13,19" or "9-12"."""
+    values = set()
+    for part in spec.split(","):
+        rng, _, step = part.partition("/")
+        if rng == "*":
+            a, b = lo, hi
+        elif "-" in rng:
+            a, b = map(int, rng.split("-"))
+        else:
+            a = int(rng)
+            b = hi if step else a
+        values.update(range(a, b + 1, int(step or 1)))
+    return values
+
+
+def cron_starts(cron, tz, start, end):
+    """Start times of a cron line in [start, end), as cron(8) runs it: in
+    time zone tz, day-of-month and day-of-week ORed when both are
+    restricted. A wall-clock time that repeats when daylight saving time
+    ends counts once, like cron runs it once."""
+    f = cron.split()
+    minute, hour = cron_field(f[0], 0, 59), cron_field(f[1], 0, 23)
+    dom, month = cron_field(f[2], 1, 31), cron_field(f[3], 1, 12)
+    dow = {d % 7 for d in cron_field(f[4], 0, 7)}
+    either = f[2] != "*" and f[4] != "*"
+    zone = ZoneInfo(tz)
+    out, seen = [], set()
+    t = start.replace(minute=0, second=0, microsecond=0)
+    while t < end:
+        local = t.astimezone(zone)
+        day_ok = (local.day in dom) or (local.isoweekday() % 7 in dow) if either else (
+            local.day in dom and local.isoweekday() % 7 in dow
+        )
+        if local.month in month and local.hour in hour and day_ok:
+            for m in sorted(minute):
+                at = t + timedelta(minutes=m - local.minute)
+                wall = (local.date(), local.hour, m)
+                if start <= at < end and wall not in seen:
+                    seen.add(wall)
+                    out.append(at)
+        t += timedelta(hours=1)
+    return out
+
+
+def job_since(tz, jobs, commits):
+    """Since when each cron job has been in the crontab without a break, as
+    far back as MISSED_WINDOW: walks the branch's commits (newest first) and
+    reads the older versions. A change to one line doesn't reset the others.
+    Sets job["since"]; None for jobs that aren't cron jobs."""
+    key = lambda j: (j["cron"], j["repo"], j["file"])
+    cron = [j for j in jobs if j["source"] == "cron"]
+    since = {key(j): ts(commits[0]["commit"]["committer"]["date"]) for j in cron}
+    alive = set(since)
+    for c in commits[1:]:
+        if not alive:
+            break
+        at = ts(c["commit"]["committer"]["date"])
+        try:
+            old_tz, old = parse_crontab(
+                get(f"repos/{SELF}/contents/crontab?ref={c['sha']}", raw=True)
+            )
+        except urllib.error.HTTPError as err:
+            warn(f"Can't read an older crontab ({c['sha'][:7]}): HTTP {err.code}")
+            break
+        there = {key(j) for j in old if j["source"] == "cron"} if old_tz == tz else set()
+        alive &= there
+        for k in alive:
+            since[k] = at
+        if at < NOW - MISSED_WINDOW:
+            break
+    for j in cron:
+        j["since"] = iso(since[key(j)])
+
+
+def check_missed(workflows, tz, jobs):
+    """Compare the crontab's starts of the last MISSED_WINDOW with the runs
+    each workflow had: a start without a run within MISSED_TOLERANCE was
+    missed (the dispatch failed, or the server didn't run it). Each line
+    counts from when it got into the crontab (job["since"]), and only as far
+    back as the fetched runs go. Adds w["missed"] and the flag "missed"."""
+    by_key = {wf_key(w): w for w in workflows}
+    starts = {}
+    for job in jobs:
+        if job["source"] != "cron":
+            continue
+        w = by_key.get(f"{job['repo'].split('/')[1]}/{job['file']}")
+        if w:
+            starts.setdefault(wf_key(w), (w, []))[1].append(job)
+    for w, mine in starts.values():
+        floor = NOW - MISSED_WINDOW
+        if len(w["runs"]) >= RUNS:
+            floor = max(floor, ts(w["runs"][-1]["created_at"]))
+        try:
+            due = sorted(
+                {
+                    t
+                    for j in mine
+                    for t in cron_starts(
+                        j["cron"], tz, max(floor, ts(j["since"])), NOW - MISSED_GRACE
+                    )
+                }
+            )
+        except (ValueError, KeyError) as err:
+            warn(f"Schedule of {wf_key(w)}: can't work out its start times: {err}")
+            continue
+        runs = sorted(ts(r["created_at"]) for r in w["runs"])
+        missed, used = [], set()
+        for t in due:
+            hit = next(
+                (i for i, r in enumerate(runs)
+                 if i not in used and t - timedelta(minutes=1) <= r <= t + MISSED_TOLERANCE),
+                None,
+            )
+            if hit is None:
+                missed.append(iso(t))
+            else:
+                used.add(hit)
+        since = min(max(floor, ts(j["since"])) for j in mine)
+        w["missed"] = {"since": iso(since), "due": len(due), "missed": missed}
+        if missed:
+            w["flags"].append("missed")
 
 
 # --- alerts -----------------------------------------------------------------
@@ -470,33 +608,55 @@ def alert_line(w, icon):
     )
 
 
+def missed_line(w, icon):
+    m = w["missed"]
+    repo = w["repo"].split("/")[1]
+    last = int(ts(m["missed"][-1]).timestamp())
+    return (
+        f"{icon} **{repo}** · [{w['name']}](<{w['url']}>) didn't start "
+        f"{len(m['missed'])} of {m['due']} scheduled times since "
+        f"<t:{int(ts(m['since']).timestamp())}:R>, last one <t:{last}:R>"
+    )
+
+
+# Flag -> (key prefix in the alert state, new/again line, line when it's over)
+ALERTS = {
+    "failing": ("", alert_line, "works again"),
+    "missed": ("missed:", missed_line, "starts on schedule again"),
+}
+
+
 def alerts(prev, workflows):
-    """Lines to post, and the alert state to keep in data.json: wf_key ->
-    when its failure was last posted. Posts a workflow when it starts
-    failing, every REMIND_AFTER while it keeps failing, and once when it
-    works again."""
+    """Lines to post, and the alert state to keep in data.json: wf_key (with
+    "missed:" in front for missed runs) -> when it was last posted. Posts a
+    workflow when it starts failing or missing its scheduled starts, every
+    REMIND_AFTER while that goes on, and once when it's over."""
     before = prev.get("alerts") or {}
-    keep, new, again, fixed = {}, [], [], []
-    for w in workflows:
-        key = wf_key(w)
-        if key in WORKFLOWS_IGNORED:
-            continue
-        if "failing" not in w["flags"]:
-            if key in before:
-                fixed.append(w)
-            continue
-        last = ts(before.get(key))
-        if last and NOW - last < REMIND_AFTER:
-            keep[key] = before[key]
-        else:
-            (again if last else new).append(w)
-    lines = [alert_line(w, "🔴") for w in new]
-    lines += [alert_line(w, "🔁") for w in again]
-    lines += [
-        f"✅ **{w['repo'].split('/')[1]}** · [{w['name']}](<{w['url']}>) works again"
-        for w in fixed
-    ]
-    return lines, keep, new + again
+    keep, lines, posted = {}, [], []
+    for flag, (prefix, line, over) in ALERTS.items():
+        new, again, fixed = [], [], []
+        for w in workflows:
+            key = prefix + wf_key(w)
+            if wf_key(w) in WORKFLOWS_IGNORED:
+                continue
+            if flag not in w["flags"]:
+                if key in before:
+                    fixed.append(w)
+                continue
+            last = ts(before.get(key))
+            if last and NOW - last < REMIND_AFTER:
+                keep[key] = before[key]
+            else:
+                (again if last else new).append(w)
+        icon = "🔴" if flag == "failing" else "⏰"
+        lines += [line(w, icon) for w in new]
+        lines += [line(w, "🔁") for w in again]
+        lines += [
+            f"✅ **{w['repo'].split('/')[1]}** · [{w['name']}](<{w['url']}>) {over}"
+            for w in fixed
+        ]
+        posted += [prefix + wf_key(w) for w in new + again]
+    return lines, keep, posted
 
 
 def post(lines):
@@ -538,7 +698,7 @@ def send_alerts(workflows):
             warn(f"Can't post to Discord: {err}")
             return prev.get("alerts")
         print(f"Posted {len(lines)} alert lines to Discord")
-    keep.update({wf_key(w): iso(NOW) for w in posted})
+    keep.update({key: iso(NOW) for key in posted})
     return keep
 
 
@@ -576,7 +736,7 @@ def report_broken():
 
 # --- page -------------------------------------------------------------------
 
-ORDER = {"failing": 0, "disabled": 1, "quiet": 2, "no runs": 3}
+ORDER = {"failing": 0, "missed": 1, "disabled": 2, "quiet": 3, "no runs": 4}
 # Flags whose workflows are hidden until a toolbar checkbox shows them:
 # flag -> (checkbox value, also the ?show= value; checkbox label). Only
 # when it's the workflow's worst flag: a quiet workflow that is failing
@@ -857,6 +1017,13 @@ def schedule_rows(sched, workflows):
             if sources == {"cron", "github"}
             else ""
         )
+        miss = (w or {}).get("missed") or {}
+        if miss.get("missed"):
+            times = ", ".join(m.replace("T", " ").replace("Z", " UTC") for m in miss["missed"])
+            twice += (
+                f'<span class="flag missed" title="No run for {e(times)}">'
+                f'missed {len(miss["missed"])} of {miss["due"]}</span>'
+            )
         last = w["runs"][0] if w and w["runs"] else None
         last_html = (
             f'{run_cell(last)} {time_tag(last["created_at"])}'
@@ -971,7 +1138,7 @@ tr.wfrow td.wf{max-width:0}
 .run:hover{outline:2px solid var(--fg);outline-offset:1px}
 .flag{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:10px;
 margin:0 4px 2px 0;background:var(--quiet-bg);color:var(--quiet-fg)}
-.flag.failing{background:var(--fail-bg);color:var(--fail-fg)}
+.flag.failing,.flag.missed{background:var(--fail-bg);color:var(--fail-fg)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
 ul{margin:6px 0 0;padding-left:18px}summary{cursor:pointer;color:var(--link)}
@@ -1228,6 +1395,7 @@ def page(data):
         ("", len(wfs), "workflows", "t-workflows"),
         ("", len({w["repo"] for w in wfs}), "repos", "t-repos"),
         ("bad" if count("failing") else "", count("failing"), "failing"),
+        ("bad" if count("missed") else "", count("missed"), "missed runs"),
         ("warn" if count("disabled") else "", count("disabled"), "disabled"),
         ("warn" if count("quiet") else "", count("quiet"), "quiet"),
     ]
@@ -1345,6 +1513,12 @@ The page is rebuilt every hour from the GitHub API.</p>
 <dl>
 <dt><span class="flag failing">failing</span></dt>
 <dd>The latest finished run failed or timed out. A cancelled run doesn't count.</dd>
+<dt><span class="flag missed">missed</span></dt>
+<dd>In the last 24 hours, at least one of the workflow's start times in the
+<a href="#schedule">update schedule</a> passed without a run starting within
+10 minutes: the server didn't start it or the dispatch failed. Only the crontab's
+times are checked (GitHub's own schedules start too late for that), each one
+from when it got into the crontab. Hover the flag in the schedule for the times.</dd>
 <dt><span class="flag disabled">disabled</span></dt>
 <dd>The workflow is switched off in GitHub (by hand, or after 60 days without repo activity), so nothing runs.</dd>
 <dt><span class="flag quiet">quiet</span></dt>
