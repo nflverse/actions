@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+# Runs on the droplet (the nflverse server whose crontab dispatches the data
+# workflows), installed as /home/ben/bin/nflverse-crontab-sync next to
+# gh-as-app. Called every 15 minutes by this line of the same crontab, placed
+# below the END line so the sync never publishes itself:
+#
+#   */15 * * * * /home/ben/bin/nflverse-crontab-sync >> /home/ben/log/nflverse_crontab_sync.log 2>&1
+#
+# Needs python3, openssl, crontab, gh-as-app (same directory) and the app's
+# private key (default ~/.config/nflverse-app/private-key.pem). No pip packages.
+"""Publish the nflverse block of this crontab to nflverse/actions.
+
+  nflverse-crontab-sync [--dry-run]
+
+Reads the INSTALLED crontab (crontab -l), takes the lines between
+"# ======== BEGIN nflverse" and "# ======== END nflverse", skips the
+explanation at the top of the block (BEGIN up to the first blank line), drops
+"##" notes and the ">> $NFVLOG 2>&1" redirects, and replaces $GH with gh.
+The result, under a generated header and the effective CRON_TZ line, is the
+file "crontab" on the orphan branch droplet-crontab of nflverse/actions
+(https://github.com/nflverse/actions/blob/droplet-crontab/crontab), which
+status.nflverse.com reads as the update schedule of nflverse data.
+
+Every published line must be a comment or exactly
+  <5 cron fields> $GH workflow run <file>.y(a)ml -R nflverse/<repo> [>> $NFVLOG 2>&1]
+and comments must not contain URLs, paths, variables or token-like strings.
+Otherwise it exits 1 without publishing and says why.
+
+It commits only when the file differs from the branch (message "Update droplet
+crontab"), with a short-lived token of the "nflverse actions" GitHub App
+(same mechanism as gh-as-app, but Contents: write on nflverse/actions only),
+then dispatches status-page.yaml through gh-as-app so the page updates.
+Creates the branch as an orphan branch if it doesn't exist. Quiet when
+nothing changed. --dry-run prints the file and whether it would push.
+"""
+
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+OWNER, REPO, BRANCH, PATH = "nflverse", "actions", "droplet-crontab", "crontab"
+KEY = os.environ.get("NFLVERSE_APP_KEY", os.path.expanduser("~/.config/nflverse-app/private-key.pem"))
+CLIENT_ID = os.environ.get("NFLVERSE_APP_CLIENT_ID", "Iv23liTrm2qOhUAOKljt")
+INSTALL_ID = os.environ.get("NFLVERSE_APP_INSTALL_ID", "186618611")
+GH_AS_APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gh-as-app")
+API = "https://api.github.com"
+MESSAGE = "Update droplet crontab"
+HEADER = "# Generated from the droplet's crontab, do not edit here"
+
+BEGIN_RE = re.compile(r"^# =+ BEGIN nflverse\b")
+END_RE = re.compile(r"^# =+ END nflverse\b")
+TZ_RE = re.compile(r"^\s*CRON_TZ\s*=\s*(\S+)\s*$")
+TZ_VALUE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$")
+FIELD = r"[0-9*/,-]+"
+JOB_RE = re.compile(
+    rf"^(?P<cron>{FIELD}(?:\s+{FIELD}){{4}})(?P<sep>\s+)\$GH workflow run "
+    r"(?P<file>[A-Za-z0-9._-]+\.ya?ml) -R nflverse/(?P<repo>[A-Za-z0-9._-]+)"
+    r"(?P<redirect> >> \$NFVLOG 2>&1)?$"
+)
+# Things that must never show up in a published comment
+SECRET_CHECKS = [
+    ("URL", re.compile(r"[a-z][a-z0-9+.-]*://|\bwww\.", re.I)),
+    ("path", re.compile(r"(?<![\w.])(?:~|\.\.?)?/[\w.-]")),
+    ("variable", re.compile(r"\$\{?[A-Za-z_]")),
+    ("env assignment", re.compile(r"^#+\s*[A-Za-z_][A-Za-z0-9_]*\s*=")),
+    ("token-like string", re.compile(r"\b(?:gh[pousr]_|github_pat_)|[A-Za-z0-9_+/=-]{32,}")),
+    ("e-mail address", re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")),
+]
+
+
+class SyncError(Exception):
+    pass
+
+
+def build(crontab):
+    """crontab text -> published file text. Raises SyncError when it must not publish."""
+    lines = crontab.split("\n")
+    begins = [i for i, l in enumerate(lines) if BEGIN_RE.match(l)]
+    ends = [i for i, l in enumerate(lines) if END_RE.match(l)]
+    if len(begins) != 1 or len(ends) != 1:
+        raise SyncError(f"need exactly one BEGIN and one END line, found {len(begins)} BEGIN, {len(ends)} END")
+    b, e = begins[0], ends[0]
+    if e < b:
+        raise SyncError("END line comes before BEGIN line")
+
+    tz = None
+    for l in lines[:b]:
+        m = TZ_RE.match(l)
+        if m:
+            tz = m.group(1)
+    if tz is None:
+        raise SyncError("no CRON_TZ line above the BEGIN line")
+    if not TZ_VALUE_RE.match(tz):
+        raise SyncError(f"CRON_TZ value doesn't look like a time zone: {tz!r}")
+
+    block = lines[b + 1:e]
+    blank = next((i for i, l in enumerate(block) if not l.strip()), None)
+    if blank is None:
+        raise SyncError("no blank line between the block's explanation and the jobs")
+    body = block[blank + 1:]
+
+    problems, out, jobs = [], [], 0
+    for n, line in enumerate(body, start=b + blank + 3):
+        s = line.strip()
+        if not s:
+            out.append("")
+            continue
+        if s.startswith("##"):
+            continue
+        if s.startswith("#"):
+            if line != s:
+                problems.append(f"line {n}: indented comment")
+                continue
+            for what, rx in SECRET_CHECKS:
+                if rx.search(s):
+                    problems.append(f"line {n}: {what} in a public comment")
+                    break
+            else:
+                out.append(line.rstrip())
+            continue
+        m = JOB_RE.match(line)
+        if not m:
+            problems.append(f"line {n}: not a comment or '<5 cron fields> $GH workflow run <file>.yml -R nflverse/<repo>'")
+            continue
+        jobs += 1
+        out.append(f"{m['cron']}{m['sep']}gh workflow run {m['file']} -R nflverse/{m['repo']}")
+    if problems:
+        # Line numbers only, never the line itself: this goes to a log that
+        # the log monitor forwards to Discord, and the line may hold a secret.
+        raise SyncError("refusing to publish (line numbers of crontab -l):\n  " + "\n  ".join(problems))
+    if jobs == 0:
+        raise SyncError("refusing to publish: no jobs in the block")
+
+    while out and out[-1] == "":
+        out.pop()
+    return "\n".join([HEADER, f"CRON_TZ={tz}", ""] + out) + "\n"
+
+
+def app_token(permissions):
+    """Installation token of the nflverse actions app for nflverse/actions only."""
+    if not os.access(KEY, os.R_OK):
+        raise SyncError(f"cannot read private key {KEY}")
+
+    def b64url(data):
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+    now = int(time.time())
+    head = b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    payload = b64url(json.dumps({"iat": now - 60, "exp": now + 540, "iss": CLIENT_ID}).encode())
+    sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", KEY, "-binary"],
+                         input=f"{head}.{payload}".encode(), capture_output=True, check=True).stdout
+    jwt = f"{head}.{payload}.{b64url(sig)}"
+    r = api("POST", f"/app/installations/{INSTALL_ID}/access_tokens", jwt,
+            {"repositories": [REPO], "permissions": permissions})
+    return r["token"]
+
+
+def api(method, path, token, body=None, ok404=False):
+    req = urllib.request.Request(API + path, method=method,
+                                 data=None if body is None else json.dumps(body).encode())
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("X-GitHub-Api-Version", "2022-11-28")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = resp.read()
+            return json.loads(data) if data else None
+    except urllib.error.HTTPError as err:
+        if ok404 and err.code == 404:
+            return None
+        detail = err.read().decode(errors="replace")[:300]
+        raise SyncError(f"GitHub API {method} {path}: HTTP {err.code}: {detail}") from None
+
+
+def revoke(token):
+    try:
+        api("DELETE", "/installation/token", token)
+    except SyncError:
+        pass
+
+
+def main():
+    args = sys.argv[1:]
+    if args not in ([], ["--dry-run"]):
+        print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
+        return 2
+    dry = args == ["--dry-run"]
+
+    crontab = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=True).stdout
+    content = build(crontab)
+
+    token = app_token({"contents": "read" if dry else "write"})
+    try:
+        branch = api("GET", f"/repos/{OWNER}/{REPO}/branches/{BRANCH}", token, ok404=True)
+        current = sha = None
+        if branch:
+            f = api("GET", f"/repos/{OWNER}/{REPO}/contents/{PATH}?ref={BRANCH}", token, ok404=True)
+            if f:
+                current, sha = base64.b64decode(f["content"]).decode(), f["sha"]
+
+        if dry:
+            print(content, end="")
+            print("-" * 72)
+            if not branch:
+                print(f"would push: yes (branch {BRANCH} doesn't exist yet: would create it as an orphan branch with only {PATH})")
+            elif current == content:
+                print(f"would push: no ({PATH} on {BRANCH} is identical)")
+            else:
+                print(f"would push: yes ({PATH} on {BRANCH} differs" + (")" if current is not None else ", file missing)"))
+            return 0
+
+        if branch and current == content:
+            return 0
+
+        if not branch:
+            tree = api("POST", f"/repos/{OWNER}/{REPO}/git/trees", token,
+                       {"tree": [{"path": PATH, "mode": "100644", "type": "blob", "content": content}]})
+            commit = api("POST", f"/repos/{OWNER}/{REPO}/git/commits", token,
+                         {"message": MESSAGE, "tree": tree["sha"], "parents": []})
+            api("POST", f"/repos/{OWNER}/{REPO}/git/refs", token,
+                {"ref": f"refs/heads/{BRANCH}", "sha": commit["sha"]})
+            url = commit["html_url"]
+            what = f"created orphan branch {BRANCH}"
+        else:
+            body = {"message": MESSAGE, "branch": BRANCH,
+                    "content": base64.b64encode(content.encode()).decode()}
+            if sha:
+                body["sha"] = sha
+            url = api("PUT", f"/repos/{OWNER}/{REPO}/contents/{PATH}", token, body)["commit"]["html_url"]
+            what = f"updated {PATH} on {BRANCH}"
+    finally:
+        revoke(token)
+
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%S %Z')} nflverse-crontab-sync: {what}: {url}")
+    r = subprocess.run([GH_AS_APP, "workflow", "run", "status-page.yaml", "-R", f"{OWNER}/{REPO}"],
+                       capture_output=True, text=True)
+    sys.stdout.write(r.stdout)
+    if r.returncode != 0:
+        raise SyncError(f"published, but dispatching status-page.yaml failed: {r.stderr.strip()}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SyncError as err:
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S %Z')} nflverse-crontab-sync: ERROR: {err}", file=sys.stderr)
+        sys.exit(1)
+    except subprocess.CalledProcessError as err:
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S %Z')} nflverse-crontab-sync: ERROR: {err}", file=sys.stderr)
+        sys.exit(1)
