@@ -54,3 +54,9 @@ pkgload
 future
 furrr
 progressr
+
+# Package checks (R-CMD-check jobs that run in the image, e.g. nflverse-players,
+# nflverse-games, rotc)
+rcmdcheck
+testthat
+withr
