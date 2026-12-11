@@ -25,6 +25,9 @@ CRON_TZ=America/New_York
 # rosters, depth charts, officials (injuries only Sep-Feb)
 0 2 * * * gh workflow run update_data.yaml -R nflverse/nflverse-rosters
 
+# rosters, depth charts, officials, injuries: again for injury reports the NFL API gets late
+0 12 * 9-12,1,2 * gh workflow run update_data.yaml -R nflverse/nflverse-rosters
+
 # players: after rosters and contracts
 0 3 * * * gh workflow run update_players.yaml -R nflverse/nflverse-players
 
