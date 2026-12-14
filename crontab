@@ -54,7 +54,7 @@ CRON_TZ=America/New_York
 0 2 * 9-12,1,2 * gh workflow run update_ngs.yaml -R nflverse/ngs-data
 
 # ESPN QBR
-0 2 * 9-12,1,2 * gh workflow run update_qbr.yaml -R nflverse/espnscrapeR-data
+0 7,15 * 9-12,1,2 * gh workflow run update_qbr.yaml -R nflverse/nflverse-qbr
 
 # this status page
 17 * * * * gh workflow run status-page.yaml -R nflverse/actions
