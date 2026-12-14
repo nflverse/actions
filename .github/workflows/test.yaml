@@ -385,8 +385,8 @@ jobs:
             packages: nflverse/nflverse-data nflverse/undercover
           - repo: rotc
             packages: nflverse/nflverse-data nflverse/nflreadr
-          - repo: espnscrapeR-data
-            packages: jthomasmock/espnscrapeR nflverse/nflverse-data nflverse/nflreadr
+          - repo: nflverse-qbr
+            packages: nflverse.espn=nflverse/nflverse-espn nflversedata=nflverse/nflverse-data nflverse/nflreadr
           - repo: nfldata
             packages: nflverse/nflverse-data
           - repo: nflverse-data

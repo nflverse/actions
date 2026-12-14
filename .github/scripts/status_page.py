@@ -78,7 +78,7 @@ RELEASE_WORKFLOWS = {
     "contracts": "rotc/update_otc.yaml",
     "schedules": "nfldata/release_games.yml",
     "trades": "nfldata/release_trades.yml",
-    "espn_data": "espnscrapeR-data/update_qbr.yaml",
+    "espn_data": "nflverse-qbr/update_qbr.yaml",
 }
 # Release tags left off the page
 RELEASES_IGNORED = {"test"}
@@ -843,7 +843,7 @@ REPOS_FIRST = [
     "ngs-data",
     "rotc",
 ]
-REPOS_LAST = ["espnscrapeR-data"]
+REPOS_LAST = []
 
 
 def repo_key(repo):
