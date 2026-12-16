@@ -28,6 +28,7 @@ everything (GH_TOKEN=$(gh auth token)).
 
 import argparse
 import html
+import http.client
 import json
 import os
 import re
@@ -136,6 +137,13 @@ def request(path, raw=False):
                 return (body.decode() if raw else json.loads(body)), resp.headers
         except urllib.error.HTTPError as e:
             if e.code >= 500 and attempt < 2:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise
+        except (OSError, http.client.HTTPException):
+            # Dropped connections, timeouts and DNS errors (URLError,
+            # RemoteDisconnected, TimeoutError) and truncated bodies.
+            if attempt < 2:
                 time.sleep(2 * (attempt + 1))
                 continue
             raise
