@@ -114,4 +114,12 @@ RUN gh --version && git --version && jq --version \
   ' \
   && rm /tmp/packages.txt
 
+# A download that nflreadr can't complete after its retries throws an error
+# instead of a warning and an empty table, so jobs fail at the download with a
+# clear message instead of later with a misleading one. Older nflreadr versions
+# ignore the option. Last layer, so changing it doesn't rebuild the packages.
+RUN echo "options(nflreadr.download_failure = 'error')" \
+     >> "$(R RHOME)/etc/Rprofile.site" \
+  && Rscript -e 'stopifnot(identical(getOption("nflreadr.download_failure"), "error"))'
+
 CMD ["R"]
