@@ -114,4 +114,16 @@ RUN gh --version && git --version && jq --version \
   ' \
   && rm /tmp/packages.txt
 
+# nflreadr options for the data jobs. Last layer, so changing them doesn't
+# rebuild the packages. Older nflreadr versions ignore them.
+# - 8 download tries instead of 3: about 2 minutes of retries on average (3 at
+#   most). A release asset replaced with gh --clobber is missing until its
+#   upload finishes, which can take that long if an upload attempt fails.
+# - A download that still fails throws an error instead of a warning and an
+#   empty table, so jobs fail at the download with a clear message instead of
+#   later with a misleading one.
+RUN echo "options(nflreadr.retry_max_tries = 8, nflreadr.download_failure = 'error')" \
+     >> "$(R RHOME)/etc/Rprofile.site" \
+  && Rscript -e 'stopifnot(identical(getOption("nflreadr.retry_max_tries"), 8), identical(getOption("nflreadr.download_failure"), "error"))'
+
 CMD ["R"]
