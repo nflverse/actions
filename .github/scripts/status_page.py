@@ -51,6 +51,9 @@ SELF = os.environ.get("GITHUB_REPOSITORY", f"{ORG}/actions")
 # Where GitHub Pages serves the page (custom domain, set in the repo's Pages
 # settings); link previews need absolute URLs
 PAGE_URL = "https://status.nflverse.com/"
+# The nflverse website, whose look and menu this page has (nflverse/nflverse.github.io).
+# https://nflverse.com once the domain points there.
+HUB_URL = "https://nflverse.github.io"
 # The data repo whose releases the load_*() functions read
 DATA_REPO = f"{ORG}/nflverse-data"
 # Which workflow builds which release tag of DATA_REPO, as repo/workflow file.
@@ -1173,36 +1176,48 @@ only when the source had something new.
 DESCRIPTION = f"Every {ORG} data workflow, when it runs and how its recent runs went."
 
 # Theme: follows the system unless the switch sets data-theme on <html>
-DARK = """--bg:#0d1117;--fg:#e6edf3;--muted:#8d96a0;
---line:#30363d;--head:#161b22;--ok:#3fb950;--fail:#f85149;--cancel:#6e7681;
---run:#d29922;--empty:#21262d;--quiet-bg:#3b2e00;--quiet-fg:#e3b341;
---fail-bg:#4c1a1a;--fail-fg:#ff7b72;--link:#4493f8;--control:#768390;color-scheme:dark"""
+DARK = """--bg:#0d1322;--fg:#e6ebf5;--muted:#a3afc6;
+--line:#2d3954;--head:#161f35;--ok:#3fb950;--fail:#f85149;--cancel:#6f7d99;
+--run:#d29922;--empty:#1f2b47;--quiet-bg:#3b2e00;--quiet-fg:#e3b341;
+--fail-bg:#4c1a1a;--fail-fg:#ff7b72;--link:#8fb0ff;--control:#56637f;
+--glow:rgba(48,98,255,.22);color-scheme:dark"""
 
 CSS = """
-:root{--bg:#fff;--fg:#1b1f24;--muted:#656d76;--line:#d8dee4;--head:#f6f8fa;
---ok:#1a7f37;--fail:#cf222e;--cancel:#8c959f;--run:#bf8700;--empty:#eaeef2;
---quiet-bg:#fff8c5;--quiet-fg:#7d4e00;--fail-bg:#ffebe9;--fail-fg:#cf222e;--link:#0969da;
---control:#818b98;color-scheme:light}
+:root{--bg:#fff;--fg:#1b2333;--muted:#586278;--line:#dde3ef;--head:#f1f4fb;
+--ok:#1a7f37;--fail:#cf222e;--cancel:#8a94a8;--run:#bf8700;--empty:#e6ebf5;
+--quiet-bg:#fff8c5;--quiet-fg:#7d4e00;--fail-bg:#ffebe9;--fail-fg:#cf222e;--link:#2b51cc;
+--control:#8a94a8;--glow:transparent;--bar:61px;
+--sans:Figtree,system-ui,sans-serif;--title:Kanit,var(--sans);--mono:"Fira Code",ui-monospace,monospace;
+color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){%s}}
 :root[data-theme=dark]{%s}
-.top{display:flex;justify-content:space-between;align-items:center;gap:16px}
-.brand{display:flex;align-items:center;gap:16px;flex:none}
-@media (max-width:640px){.brand{flex-direction:column-reverse;align-items:flex-end;gap:8px}}
-.brand img{display:block;width:62px;height:72px}
-.theme{display:inline-flex;border:1px solid var(--control);border-radius:6px;overflow:hidden}
-.theme button{font:inherit;font-size:12px;line-height:1;color:var(--muted);background:var(--bg);
-border:0;padding:6px 10px;cursor:pointer}
-.theme button+button{border-left:1px solid var(--control)}
-.theme button[aria-pressed=true]{background:var(--head);color:var(--fg);font-weight:600}
-.theme button:focus-visible{outline:2px solid var(--link);outline-offset:-2px}
-""" % (DARK, DARK) + """*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);
-font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
-main{max-width:1280px;margin:0 auto;padding:24px 16px 48px}
-h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:36px 0 8px}
+""" % (DARK, DARK) + """/* The menu of the nflverse website */
+.hub-bar{position:sticky;top:0;z-index:10;height:var(--bar);display:flex;align-items:center;gap:18px;
+padding:0 30px;background:#090e1a;border-bottom:1px solid #27324b;font:500 17.8px/1 var(--sans)}
+.hub-bar a{color:#eef2fa;text-decoration:none}.hub-bar a:hover{color:#fff;text-decoration:none}
+.hub-bar a:focus-visible,.hub-bar button:focus-visible{outline:2px solid #fff;outline-offset:-2px;border-radius:4px}
+.hub-brand{display:flex;align-items:center;gap:8px;font:400 23.8px/1 var(--title);font-variant-ligatures:no-common-ligatures}
+.hub-bar nav{display:flex;align-items:center;gap:10px;min-width:0;overflow-x:auto;scrollbar-width:none}
+.hub-bar nav a{display:flex;align-items:center;flex:none;height:46px;padding:0 10px}
+.hub-bar nav a:hover,.hub-bar nav a[aria-current]{box-shadow:inset 0 -3px 0 #4d8dff}
+.hub-icons{display:flex;align-items:center;gap:4px;margin-left:auto}
+.hub-icons a,.hub-icons button{display:flex;padding:8px;border:0;background:none;color:#eef2fa;cursor:pointer}
+.hub-icons svg{width:19px;height:19px}
+.hub-icons .off{color:light-dark(#eef2fa,transparent)}
+.hub-icons .on{color:light-dark(transparent,#eef2fa);margin-left:-19px}
+/* Phones: two rows that scroll away, to leave the room to the toolbar */
+@media (max-width:720px){.hub-bar{position:static;height:101px;flex-wrap:wrap;gap:0;padding:0 16px}
+:root{--bar:0px}.hub-brand{height:58px}.hub-bar nav{order:1;width:100%;gap:2px}.hub-bar nav a{height:42px}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--fg);font:15px/1.5 var(--sans);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
+background:var(--bg) radial-gradient(816px 340px at 50% 0,var(--glow),transparent 70%) no-repeat}
+/* Same left edge as the website */
+main{max-width:1201px;margin:0 auto;padding:48px 33px 60px}
+h1,h2{font-family:var(--title);font-weight:500;font-variant-ligatures:no-common-ligatures}
+h1{font-size:44px;line-height:1.2;margin:0 0 6px}h2{font-size:27px;line-height:1.25;margin:52px 0 8px}
 /* Headings link to themselves, with a # on hover; jumping to one keeps it
    clear of the sticky toolbar */
-h2{scroll-margin-top:calc(var(--sticky-top,0px) + 8px)}
+h2{scroll-margin-top:calc(var(--sticky-top,0px) + 12px)}
 h2>a{color:inherit}h2>a:hover{text-decoration:none}
 h2>a::after{content:"#";margin-left:6px;color:var(--muted);font-weight:normal;opacity:0}
 h2:hover>a::after,h2>a:focus-visible::after{opacity:1}
@@ -1211,8 +1226,8 @@ h2:hover>a::after,h2>a:focus-visible::after{opacity:1}
 .toc{margin-top:6px;font-size:13px;color:var(--muted)}.toc a.bad{color:var(--fail)}
 .toc a+a::before{content:"·";display:inline-block;margin:0 6px;color:var(--muted)}
 .toc-title{display:none}
-@media (min-width:1200px){main{max-width:1460px;padding-right:196px}
-.toc{position:fixed;top:24px;right:max(16px,calc((100vw - 1460px)/2 + 16px));width:164px;
+@media (min-width:1530px){
+.toc{position:fixed;top:calc(var(--bar) + 24px);left:calc(50% + 568px + 24px);width:164px;
 margin:0;display:flex;flex-direction:column;gap:2px;border-left:1px solid var(--line)}
 .toc-title{display:block;font-size:12px;font-weight:600;padding:0 0 4px 11px}
 .toc a{padding:2px 0 2px 10px;border-left:2px solid transparent;margin-left:-1px}
@@ -1221,16 +1236,17 @@ margin:0;display:flex;flex-direction:column;gap:2px;border-left:1px solid var(--
 a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
 .muted{color:var(--muted)}.sub{font-size:12px;color:var(--muted)}
 .tiles{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}
-.tile{border:1px solid var(--line);border-radius:6px;padding:8px 14px;min-width:110px}
+.tile{border:1px solid var(--line);border-radius:10px;background:var(--head);padding:8px 14px;min-width:110px}
 .tile b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
 .tile span{font-size:12px;color:var(--muted)}
 .tile.bad b{color:var(--fail)}.tile.warn b{color:var(--quiet-fg)}
-.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:6px}
+/* relative: keeps the hidden texts (.sr) inside the scroll box */
+.scroll{position:relative;overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
 /* Wide screens: no scroll box, so the column headers can stick to the page,
    below the toolbar (its height is in --sticky-top, set by the script) */
 @media (min-width:1024px){.scroll{overflow:visible}
 th{position:sticky;top:var(--sticky-top,0);z-index:1}
-th:first-child{border-top-left-radius:5px}th:last-child{border-top-right-radius:5px}}
+th:first-child{border-top-left-radius:9px}th:last-child{border-top-right-radius:9px}}
 table{border-collapse:collapse;width:100%}
 th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 tr:last-child td{border-bottom:0}
@@ -1253,13 +1269,13 @@ tr.wfrow td.wf{max-width:0}
 margin:0 4px 2px 0;background:var(--quiet-bg);color:var(--quiet-fg)}
 .flag.failing,.flag.missed{background:var(--fail-bg);color:var(--fail-fg)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
+code{font:12px var(--mono)}
 ul{margin:6px 0 0;padding-left:18px}summary{cursor:pointer;color:var(--link)}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin:8px 0}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
-footer{margin-top:32px;font-size:12px;color:var(--muted)}
+footer{margin-top:48px;font-size:12px;color:var(--muted)}
 .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0 4px;
-position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}
+position:sticky;top:var(--bar);z-index:2;background:var(--bg);padding:8px 0}
 .toolbar input[type=search],.toolbar select{font:inherit;color:var(--fg);background:var(--bg);
 border:1px solid var(--control);border-radius:6px;padding:5px 10px}
 .toolbar input[type=search]{flex:1;min-width:220px;max-width:420px}
@@ -1267,7 +1283,7 @@ border:1px solid var(--control);border-radius:6px;padding:5px 10px}
 .toolbar label{display:inline-flex;align-items:center;gap:4px}
 .toolbar input[type=checkbox]{margin:0;accent-color:var(--link)}
 .toolbar .count{font-size:12px;color:var(--muted)}
-kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:4px;padding:0 4px}
+kbd{font:11px var(--mono);border:1px solid var(--line);border-radius:4px;padding:0 4px}
 tr.group td{background:var(--head);font-weight:600;padding:4px 10px}
 tr.group .flag,tr.group .muted{font-weight:normal;margin-left:6px}
 .by-attention tr.group{display:none}
@@ -1277,7 +1293,7 @@ tr.none td{text-align:center;color:var(--muted);padding:20px}
 .help dt{margin:0}.help dd{margin:0}
 /* Phones: each workflow becomes a two-line card, name and median time on
    top, run strip and last run below */
-@media (max-width:640px){
+@media (max-width:640px){main{padding:26px 16px 48px}h1{font-size:37px}
 #wfbody,#wfbody tr,#wfbody td{display:block}
 table:has(#wfbody) thead{display:none}
 #wfbody tr.wfrow{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;align-items:center;
@@ -1307,14 +1323,6 @@ color:var(--muted);margin-top:6px;align-items:center}
 # Runs in <head> so the page never flashes in the wrong theme
 THEME_HEAD = r"""
 try{const t=localStorage.getItem('theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}
-"""
-
-# Browser bar color (theme-color) for a theme picked with the switch
-THEME_COLOR = r"""
-function themeColor(){const t=document.documentElement.dataset.theme;
-for(const m of document.querySelectorAll('meta[name=theme-color]')){
-m.dataset.media??=m.media;m.media=t?'all':m.dataset.media;
-if(t)m.content=t==='dark'?'#0d1117':'#ffffff';else m.content=m.dataset.media.includes('dark')?'#0d1117':'#ffffff'}}
 """
 
 # Update schedule: cron lines -> next run, description and week view in the
@@ -1417,20 +1425,15 @@ render();setInterval(render,60e3);
 })();
 """
 
-JS = THEME_COLOR + f"const ORDER={json.dumps(ORDER)};" + r"""
-// Theme switch: auto (system), light, dark. Remembered in localStorage.
-for(const b of document.querySelectorAll('.theme button')){
-  const cur=document.documentElement.dataset.theme||'auto';
-  b.setAttribute('aria-pressed',b.value===cur);
-  b.addEventListener('click',()=>{
-    const v=b.value;
-    if(v==='auto'){delete document.documentElement.dataset.theme}else{document.documentElement.dataset.theme=v}
-    try{v==='auto'?localStorage.removeItem('theme'):localStorage.setItem('theme',v)}catch(e){}
-    for(const o of document.querySelectorAll('.theme button'))o.setAttribute('aria-pressed',o===b);
-    themeColor();
-  });
-}
-themeColor();
+JS = f"const ORDER={json.dumps(ORDER)};" + r"""
+// Light/dark switch in the menu. Follows the system until it is used, then
+// remembered in localStorage.
+document.getElementById('hub-mode').addEventListener('click',()=>{
+  const root=document.documentElement;
+  const now=root.dataset.theme||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');
+  root.dataset.theme=now==='dark'?'light':'dark';
+  try{localStorage.setItem('theme',root.dataset.theme)}catch(e){}
+});
 const rtf=new Intl.RelativeTimeFormat('en',{numeric:'auto'});
 const steps=[[60,'second'],[60,'minute'],[24,'hour'],[7,'day'],[4.35,'week'],[12,'month'],[Infinity,'year']];
 function rel(d){let v=(d-Date.now())/1000;for(const[n,u]of steps){if(Math.abs(v)<n)return rtf.format(Math.round(v),u);v/=n}}
@@ -1441,16 +1444,18 @@ t.title=d.toLocaleString();t.textContent=rel(d)}
 const tocLinks=[...document.querySelectorAll('.toc a')];
 const heads=tocLinks.map(a=>document.getElementById(a.hash.slice(1)));
 function markToc(){
-  const y=toolbar.offsetHeight+16;let cur=0;
+  const y=stickyTop()+16;let cur=0;
   heads.forEach((h,i)=>{if(h&&h.getBoundingClientRect().top<=y)cur=i});
   if(innerHeight+scrollY>=document.documentElement.scrollHeight-2)cur=heads.length-1;
   tocLinks.forEach((a,i)=>i===cur?a.setAttribute('aria-current','true'):a.removeAttribute('aria-current'));
 }
 addEventListener('scroll',markToc,{passive:true});addEventListener('resize',markToc);
 
-// Column headers stick right below the toolbar, whatever its height
+// Column headers stick right below the menu and the toolbar, whatever their height
 const toolbar=document.querySelector('.toolbar');
-new ResizeObserver(()=>document.documentElement.style.setProperty('--sticky-top',toolbar.offsetHeight+'px')).observe(toolbar);
+function stickyTop(){return parseFloat(getComputedStyle(toolbar).top)+toolbar.offsetHeight}
+const setSticky=()=>document.documentElement.style.setProperty('--sticky-top',stickyTop()+'px');
+new ResizeObserver(setSticky).observe(toolbar);addEventListener('resize',setSticky);
 markToc();
 
 // Search, sort and the checkboxes that show quiet workflows and those
@@ -1509,6 +1514,26 @@ apply();
 """
 
 
+# A copy of the website's menu, without its search. Icons: Bootstrap Icons, MIT.
+HUB_BAR = f"""<header class="hub-bar">
+<a class="hub-brand" href="{HUB_URL}/"><img src="logo.png" alt="" width="33" height="38">nflverse</a>
+<nav aria-label="nflverse">
+<a href="{HUB_URL}/packages.html">Packages</a>
+<a href="{HUB_URL}/data.html">Data</a>
+<a href="{HUB_URL}/news/">News</a>
+<a href="{HUB_URL}/community.html">Community</a>
+<a href="{HUB_URL}/citation.html">Citation</a>
+<a href="{PAGE_URL}" aria-current="page">Status</a>
+</nav>
+<div class="hub-icons">
+<a href="https://discord.com/invite/5Er2FBnnQa" aria-label="nflverse Discord"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.545 2.907a13.2 13.2 0 0 0-3.257-1.011.05.05 0 0 0-.052.025c-.141.25-.297.577-.406.833a12.2 12.2 0 0 0-3.658 0 8 8 0 0 0-.412-.833.05.05 0 0 0-.052-.025c-1.125.194-2.22.534-3.257 1.011a.04.04 0 0 0-.021.018C.356 6.024-.213 9.047.066 12.032q.003.022.021.037a13.3 13.3 0 0 0 3.995 2.02.05.05 0 0 0 .056-.019q.463-.63.818-1.329a.05.05 0 0 0-.01-.059l-.018-.011a9 9 0 0 1-1.248-.595.05.05 0 0 1-.02-.066l.015-.019q.127-.095.248-.195a.05.05 0 0 1 .051-.007c2.619 1.196 5.454 1.196 8.041 0a.05.05 0 0 1 .053.007q.121.1.248.195a.05.05 0 0 1-.004.085 8 8 0 0 1-1.249.594.05.05 0 0 0-.03.03.05.05 0 0 0 .003.041c.24.465.515.909.817 1.329a.05.05 0 0 0 .056.019 13.2 13.2 0 0 0 4.001-2.02.05.05 0 0 0 .021-.037c.334-3.451-.559-6.449-2.366-9.106a.03.03 0 0 0-.02-.019m-8.198 7.307c-.789 0-1.438-.724-1.438-1.612s.637-1.613 1.438-1.613c.807 0 1.45.73 1.438 1.613 0 .888-.637 1.612-1.438 1.612m5.316 0c-.788 0-1.438-.724-1.438-1.612s.637-1.613 1.438-1.613c.807 0 1.451.73 1.438 1.613 0 .888-.631 1.612-1.438 1.612"/></svg></a>
+<a href="https://github.com/{ORG}" aria-label="nflverse on GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></svg></a>
+<a href="{HUB_URL}/news/index.xml" aria-label="RSS feed of the news"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M14 1a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1zM2 0a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V2a2 2 0 0 0-2-2z"/><path d="M5.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0m-3-8.5a1 1 0 0 1 1-1c5.523 0 10 4.477 10 10a1 1 0 1 1-2 0 8 8 0 0 0-8-8 1 1 0 0 1-1-1m0 4a1 1 0 0 1 1-1 6 6 0 0 1 6 6 1 1 0 1 1-2 0 4 4 0 0 0-4-4 1 1 0 0 1-1-1"/></svg></a>
+<button type="button" id="hub-mode" aria-label="Toggle dark mode"><svg class="off" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M11 4a4 4 0 0 1 0 8H8a5 5 0 0 0 2-4 5 5 0 0 0-2-4zm-6 8a4 4 0 1 1 0-8 4 4 0 0 1 0 8M0 8a5 5 0 0 0 5 5h6a5 5 0 0 0 0-10H5a5 5 0 0 0-5 5"/></svg><svg class="on" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 3a5 5 0 0 0 0 10h6a5 5 0 0 0 0-10zm6 9a4 4 0 1 1 0-8 4 4 0 0 1 0 8"/></svg></button>
+</div>
+</header>"""
+
+
 def page(data):
     wfs = sorted(
         (w for w in data["workflows"] if wf_key(w) not in WORKFLOWS_IGNORED),
@@ -1555,8 +1580,7 @@ def page(data):
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#090e1a">
 <title>nflverse workflow status</title>
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -1571,22 +1595,19 @@ def page(data):
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="nflverse workflow status: every nflverse data workflow and how its recent runs went">
 <meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&amp;family=Fira+Code&amp;family=Kanit:wght@400;500&amp;display=swap">
 <script>{THEME_HEAD}</script>
-<style>{CSS}</style></head><body><main>
-<div class="top"><div>
-<h1>nflverse workflow status</h1>
+<style>{CSS}</style></head><body>
+{HUB_BAR}
+<main>
+<h1>Workflow status</h1>
 <div class="muted">Workflows that use <a href="https://github.com/{e(SELF)}">{e(SELF)}</a>
 and the <a href="#releases">{e(DATA_REPO.split("/")[1])} releases</a> they build.
 <a href="#schedule">When does my data update?</a>
 Updated {time_tag(data['generated_at'])}. {data['repos_scanned']} public repos scanned.</div>
 <nav class="toc" aria-label="Sections"><span class="toc-title">On this page</span>{toc_html}</nav>
-</div>
-<div class="brand">
-<div class="theme" role="group" aria-label="Theme">
-<button type="button" value="auto">Auto</button><button type="button" value="light">Light</button><button type="button" value="dark">Dark</button>
-</div>
-<a href="https://www.nflverse.com/" title="nflverse"><img src="logo.png" alt="nflverse" width="62" height="72"></a>
-</div></div>
 <div class="tiles">{tiles_html}</div>
 
 <div class="toolbar">

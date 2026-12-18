@@ -178,6 +178,11 @@ guga31bb's crontab, with a 3-hourly GitHub schedule as fallback):
 - **How to read this**: what each flag and column means.
 - [`data.json`](https://status.nflverse.com/data.json) has all of it.
 
+The page has the look and the menu of the
+[nflverse website](https://github.com/nflverse/nflverse.github.io). The menu is a
+copy (`HUB_BAR` in the script): when the website's menu changes, change it here too.
+`HUB_URL` is the website's address.
+
 Rows are grouped by repo (order: `REPOS_FIRST`, the rest alphabetically,
 then `REPOS_LAST` in the script); switch to "Needs attention first" or filter with
 the search box (<kbd>/</kbd> focuses it, all words must match). Quiet workflows
