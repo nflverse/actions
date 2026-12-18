@@ -218,6 +218,10 @@ page head and the static 1200×630 card in
 [`.github/status-page/social-card.png`](.github/status-page/social-card.png).
 The run strips on it are decoration, not live data.
 
+The page uses the fonts of the website, from
+[`.github/status-page/fonts/`](.github/status-page/fonts), so that browsers
+don't load them from Google.
+
 **Previewing changes to the page:** render it from the live data, no token
 and no API calls, then open it:
 

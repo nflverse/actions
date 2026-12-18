@@ -94,7 +94,7 @@ SEASON = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)")
 
 ROOT = Path(__file__).resolve().parents[2]
 # Logo, favicons (from nflverse/nflverse) and the 1200x630 social preview
-# card (social-card.png), copied next to index.html
+# card (social-card.png) and the fonts, copied next to index.html
 ASSETS = ROOT / ".github" / "status-page"
 
 # The droplet's crontab (its nflverse block), published by
@@ -1595,9 +1595,7 @@ def page(data):
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="nflverse workflow status: every nflverse data workflow and how its recent runs went">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&amp;family=Fira+Code&amp;family=Kanit:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="fonts/fonts.css">
 <script>{THEME_HEAD}</script>
 <style>{CSS}</style></head><body>
 {HUB_BAR}
@@ -1717,8 +1715,7 @@ def write_site(data):
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "data.json").write_text(json.dumps(data, indent=1))
     (OUT_DIR / "index.html").write_text(page(data))
-    for f in ASSETS.iterdir():
-        shutil.copy2(f, OUT_DIR / f.name)
+    shutil.copytree(ASSETS, OUT_DIR, dirs_exist_ok=True)
 
 
 def main():
