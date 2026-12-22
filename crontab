@@ -46,7 +46,9 @@ CRON_TZ=America/New_York
 0 7,12 3-12 3 * gh workflow run update_combine.yaml -R nflverse/nflverse-pfr
 
 # FTN charting
-0 1,7,13,19 * 9-12,1,2 * gh workflow run update_ftn.yaml -R nflverse/nflverse-ftn
+0 1,7,13,19 * 9-12,1,2 0,4-6 gh workflow run update_ftn.yaml -R nflverse/nflverse-ftn
+# FTN charting: more often while the latest games are being charted
+0 * * 9-12,1,2 1-3 gh workflow run update_ftn.yaml -R nflverse/nflverse-ftn
 # FTN charting: game ID mapping
 30 1,7,13,19 * 9-12,1,2 * gh workflow run update_ftn_game_ids.yaml -R nflverse/nflverse-ftn
 
