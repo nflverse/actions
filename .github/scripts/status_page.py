@@ -1205,6 +1205,8 @@ padding:0 30px;background:#090e1a;border-bottom:1px solid #27324b;font:500 17.8p
 .hub-icons svg{width:19px;height:19px}
 .hub-icons .off{color:light-dark(#eef2fa,transparent)}
 .hub-icons .on{color:light-dark(transparent,#eef2fa);margin-left:-19px}
+/* Without the gaps the menu still fits next to the icons */
+@media (min-width:721px) and (max-width:1080px){.hub-bar nav{gap:0;font-size:16px}.hub-bar nav a{padding:0 7px}}
 /* Phones: two rows that scroll away, to leave the room to the toolbar */
 @media (max-width:720px){.hub-bar{position:static;height:101px;flex-wrap:wrap;gap:0;padding:0 16px}
 :root{--bar:0px}.hub-brand{height:58px}.hub-bar nav{order:1;width:100%;gap:2px}.hub-bar nav a{height:42px}}
@@ -1520,9 +1522,10 @@ HUB_BAR = f"""<header class="hub-bar">
 <nav aria-label="nflverse">
 <a href="{HUB_URL}/packages.html">Packages</a>
 <a href="{HUB_URL}/data.html">Data</a>
-<a href="{HUB_URL}/news/">News</a>
+<a href="{HUB_URL}/dictionary/">Dictionary</a>
+<a href="{HUB_URL}/authors.html">Authors</a>
 <a href="{HUB_URL}/community.html">Community</a>
-<a href="{HUB_URL}/citation.html">Citation</a>
+<a href="{HUB_URL}/news/">News</a>
 <a href="{PAGE_URL}" aria-current="page">Status</a>
 </nav>
 <div class="hub-icons">
