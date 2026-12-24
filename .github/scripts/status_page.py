@@ -52,8 +52,7 @@ SELF = os.environ.get("GITHUB_REPOSITORY", f"{ORG}/actions")
 # settings); link previews need absolute URLs
 PAGE_URL = "https://status.nflverse.com/"
 # The nflverse website, whose look and menu this page has (nflverse/nflverse.github.io).
-# https://nflverse.com once the domain points there.
-HUB_URL = "https://nflverse.github.io"
+HUB_URL = "https://nflverse.com"
 # The data repo whose releases the load_*() functions read
 DATA_REPO = f"{ORG}/nflverse-data"
 # Which workflow builds which release tag of DATA_REPO, as repo/workflow file.
