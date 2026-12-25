@@ -75,6 +75,7 @@ RELEASE_WORKFLOWS = {
     "depth_charts": "nflverse-rosters/update_data.yaml",
     # From the gamebooks that nflverse-pbp/update_data.yaml stores in nflapi
     "officials": "nflverse-rosters/update_data.yaml",
+    "transactions": "nflverse-rosters/update_data.yaml",
     "players": "nflverse-players/update_players.yaml",
     "players_components": "nflverse-players/update_players.yaml",
     "nextgen_stats": "ngs-data/update_ngs.yaml",
